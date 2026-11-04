@@ -1,0 +1,32 @@
+{
+  "vendor_name": "Plomberie St-Hubert",
+  "vendor_address": "88 rue Principale, Saint-Hubert (Québec) J3Y 1A1",
+  "vendor_gst_number": "823456789RT0001",
+  "vendor_qst_number": "1223456789TQ0001",
+  "invoice_number": "PSH-7781",
+  "invoice_date": "2026-10-08",
+  "due_date": "2026-10-23",
+  "po_number": "PO-1002",
+  "line_items": [
+    {
+      "description": "Main-d'œuvre plombier (heures)",
+      "quantity": 6,
+      "unit_price": 95.0,
+      "amount": 570.0
+    },
+    {
+      "description": "Chauffe-eau 40 gal. et raccords",
+      "quantity": 1,
+      "unit_price": 312.4,
+      "amount": 312.4
+    }
+  ],
+  "subtotal": 882.4,
+  "gst_amount": 44.12,
+  "qst_amount": 83.83,
+  "hst_amount": null,
+  "total": 1010.35,
+  "currency": "CAD",
+  "bill_to_name": "Groupe Démo inc.",
+  "extraction_notes": []
+}

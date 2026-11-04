@@ -1,0 +1,113 @@
+"""Orchestration: extraction → validation → matching → decision → logging."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import config
+from .extractors import BaseExtractor, ExtractionError
+from .matching import (
+    PurchaseOrder,
+    Vendor,
+    check_purchase_order,
+    check_vendor,
+    load_purchase_orders,
+    load_vendors,
+    match_vendor,
+)
+from .prompts import PROMPT_VERSION
+from .storage import Store
+from .validation import CRITICAL, ERROR, Issue, validate_invoice
+
+APPROVED, REVIEW, REJECTED, FAILED = "APPROVED", "NEEDS_REVIEW", "REJECTED", "FAILED"
+
+
+def decide(issues: list[Issue]) -> str:
+    """CRITICAL → rejected, ERROR → review, otherwise approved."""
+    severities = {i.severity for i in issues}
+    if CRITICAL in severities:
+        return REJECTED
+    if ERROR in severities:
+        return REVIEW
+    return APPROVED
+
+
+@dataclass
+class Pipeline:
+    extractor: BaseExtractor
+    store: Store
+    vendors: list[Vendor] = field(default_factory=load_vendors)
+    purchase_orders: dict[str, PurchaseOrder] = field(default_factory=load_purchase_orders)
+    results_dir: Path = config.OUTPUT_DIR / "results"
+
+    def process(self, pdf_path: Path) -> dict:
+        pdf_path = Path(pdf_path)
+        tx = {
+            "file_name": pdf_path.name,
+            "file_sha256": hashlib.sha256(pdf_path.read_bytes()).hexdigest(),
+            "extractor": self.extractor.name,
+            "model": self.extractor.model,
+            "prompt_version": PROMPT_VERSION,
+            "input_tokens": 0, "output_tokens": 0, "cost_usd": None, "latency_ms": None,
+            "api_attempts": 0, "schema_repairs": 0, "status": FAILED, "error": None,
+        }
+
+        # 1. Extraction
+        try:
+            ext = self.extractor.extract(pdf_path)
+        except ExtractionError as exc:
+            tx["error"] = str(exc)
+            self.store.save(tx, None)
+            result = {"file": pdf_path.name, "status": FAILED, "error": str(exc), "issues": [],
+                      "fatal": getattr(exc, "fatal", False)}
+            self._write(pdf_path, result)
+            return result
+
+        tx.update(input_tokens=ext.input_tokens, output_tokens=ext.output_tokens, cost_usd=ext.cost_usd,
+                  latency_ms=ext.latency_ms, api_attempts=ext.api_attempts, schema_repairs=ext.schema_repairs)
+        inv = ext.invoice
+
+        # 2. Deterministic validation + 3. matching
+        issues = validate_invoice(inv)
+        vm = match_vendor(inv, self.vendors)
+        issues += check_vendor(inv, vm)
+        issues += check_purchase_order(inv, vm.vendor, self.purchase_orders)
+
+        # 4. Duplicates (same vendor + invoice number)
+        vendor_id = vm.vendor.vendor_id if vm.vendor else None
+        dup = self.store.find_duplicate(vendor_id, inv.invoice_number)
+        if dup:
+            issues.append(Issue("DUPLICATE", CRITICAL,
+                                f"Invoice {inv.invoice_number} already received ({dup['file_name']}, transaction {dup['id']})",
+                                "invoice_number"))
+
+        # 5. Decision + logging
+        status = decide(issues)
+        tx["status"] = status
+        self.store.save(tx, {
+            "vendor_id": vendor_id, "vendor_name": inv.vendor_name, "invoice_number": inv.invoice_number,
+            "invoice_date": inv.invoice_date, "po_number": inv.po_number, "subtotal": inv.subtotal,
+            "total": inv.total, "status": status, "issues": [i.to_dict() for i in issues],
+            "data": inv.model_dump(),
+        })
+
+        result = {
+            "file": pdf_path.name,
+            "status": status,
+            "vendor": {"id": vendor_id, "match_method": vm.method, "match_score": round(vm.score, 1)},
+            "issues": [i.to_dict() for i in issues],
+            "usage": {"model": ext.model, "prompt_version": PROMPT_VERSION, "input_tokens": ext.input_tokens,
+                      "output_tokens": ext.output_tokens, "cost_usd": ext.cost_usd, "latency_ms": ext.latency_ms,
+                      "api_attempts": ext.api_attempts, "schema_repairs": ext.schema_repairs},
+            "data": inv.model_dump(),
+        }
+        self._write(pdf_path, result)
+        return result
+
+    def _write(self, pdf_path: Path, result: dict) -> None:
+        self.results_dir.mkdir(parents=True, exist_ok=True)
+        (self.results_dir / f"{pdf_path.stem}.json").write_text(
+            json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")

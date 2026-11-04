@@ -1,0 +1,32 @@
+{
+  "vendor_name": "Imprimerie Rive-Nord ltée",
+  "vendor_address": "2100 ch. du Lac, Terrebonne (Québec) J6W 4K3",
+  "vendor_gst_number": "834567890RT0001",
+  "vendor_qst_number": "1234567890TQ0001",
+  "invoice_number": "IRN-26-0193",
+  "invoice_date": "2026-10-09",
+  "due_date": "2026-11-08",
+  "po_number": "PO-1003",
+  "line_items": [
+    {
+      "description": "Dépliants 3 volets, couleur",
+      "quantity": 500,
+      "unit_price": 1.1,
+      "amount": 550.0
+    },
+    {
+      "description": "Affiches 24 x 36",
+      "quantity": 20,
+      "unit_price": 20.0,
+      "amount": 400.0
+    }
+  ],
+  "subtotal": 950.0,
+  "gst_amount": 47.5,
+  "qst_amount": 94.76,
+  "hst_amount": null,
+  "total": 1092.26,
+  "currency": "CAD",
+  "bill_to_name": "Groupe Démo inc.",
+  "extraction_notes": []
+}

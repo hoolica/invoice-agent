@@ -1,0 +1,61 @@
+"""Settings from environment variables and business constants."""
+
+from __future__ import annotations
+
+import os
+from decimal import Decimal
+from pathlib import Path
+
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv()
+except ImportError:  # python-dotenv is optional
+    pass
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA_DIR = ROOT / "data"
+OUTPUT_DIR = Path(os.getenv("OUTPUT_DIR", ROOT / "output"))
+DB_PATH = Path(os.getenv("DB_PATH", OUTPUT_DIR / "invoices.db"))
+
+# Models
+DEFAULT_EXTRACTOR = os.getenv("EXTRACTOR", "gemini")  # gemini | claude | mock
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-haiku-5-5")
+
+# USD per million tokens (input, output). Unknown model → cost "n/a".
+PRICING_USD_PER_MTOK: dict[str, tuple[float, float]] = {
+    "gemini-2.5-flash": (0.30, 2.50),
+    # ai.google.dev/gemini-api/docs/pricing, paid tier, checked 2026-10-27
+    "gemini-3.5-flash-lite": (0.30, 2.50),
+    "mock": (0.0, 0.0),
+}
+
+# API calls
+MAX_API_RETRIES = int(os.getenv("MAX_API_RETRIES", "5"))
+MAX_BACKOFF_S = float(os.getenv("MAX_BACKOFF_S", "90"))   # max wait between retries
+# Client-side rate limit, 0 = none (Gemini free tier: 5)
+REQUESTS_PER_MINUTE = float(os.getenv("REQUESTS_PER_MINUTE", "0"))
+MAX_SCHEMA_REPAIRS = int(os.getenv("MAX_SCHEMA_REPAIRS", "1"))
+
+# Business rules
+GST_RATE = Decimal("0.05")      # GST
+QST_RATE = Decimal("0.09975")   # QST
+HST_RATE_ON = Decimal("0.13")   # Ontario HST
+AMOUNT_TOLERANCE = Decimal("0.02")   # rounding, in $
+PO_OVERRUN_TOLERANCE = Decimal("0.02")  # allowed PO overrun
+
+# Fuzzy vendor name score (0-100)
+VENDOR_MATCH_AUTO = 90
+VENDOR_MATCH_REVIEW = 75   # between REVIEW and AUTO: needs confirmation
+
+DOC_TYPES = {".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg",
+             ".jpeg": "image/jpeg", ".webp": "image/webp"}
+
+
+def list_documents(path: Path) -> list[Path]:
+    """A file, or all supported files in a folder (sorted)."""
+    path = Path(path)
+    if path.is_dir():
+        return sorted(p for p in path.iterdir() if p.suffix.lower() in DOC_TYPES)
+    return [path]

@@ -1,0 +1,15 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Unit and end-to-end tests (no network)
+        run: pytest -q
+      - name: Full pipeline with the mock extractor
+        run: python -m invoice_agent process data/invoices --extractor mock --reset

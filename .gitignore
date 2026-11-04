@@ -1,0 +1,13 @@
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+.DS_Store
+output/
+eval_results/*
+!eval_results/baseline.json
+# Real invoices: personal data, never published
+data/real/
+data/real_expected/
+# Local notes for Claude Code (personal context)
+CLAUDE.md

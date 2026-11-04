@@ -1,0 +1,73 @@
+{
+  "date": "2026-11-03T23:40:24",
+  "extractor": "gemini",
+  "model": "gemini-3.5-flash-lite",
+  "prompt_version": "extract-v1.1",
+  "dataset": "/Users/jeremybatchi/Desktop/Job/invoice-agent/data/invoices",
+  "documents": 8,
+  "drafts_skipped": [],
+  "overall_accuracy": 1.0,
+  "field_accuracy": {
+    "vendor_name": 1.0,
+    "vendor_gst_number": 1.0,
+    "vendor_qst_number": 1.0,
+    "invoice_number": 1.0,
+    "invoice_date": 1.0,
+    "due_date": 1.0,
+    "po_number": 1.0,
+    "currency": 1.0,
+    "subtotal": 1.0,
+    "gst_amount": 1.0,
+    "qst_amount": 1.0,
+    "hst_amount": 1.0,
+    "total": 1.0,
+    "line_items_count": 1.0,
+    "line_items_amounts": 1.0
+  },
+  "cost_usd": 0.009658,
+  "input_tokens": 6272,
+  "output_tokens": 3110,
+  "duration_s": 86.4,
+  "documents_detail": [
+    {
+      "file": "01_fournitures_laval.pdf",
+      "accuracy": 1.0,
+      "mismatches": {}
+    },
+    {
+      "file": "02_plomberie_st_hubert.pdf",
+      "accuracy": 1.0,
+      "mismatches": {}
+    },
+    {
+      "file": "03_imprimerie_rive_nord.pdf",
+      "accuracy": 1.0,
+      "mismatches": {}
+    },
+    {
+      "file": "04_northbridge_supply_en.pdf",
+      "accuracy": 1.0,
+      "mismatches": {}
+    },
+    {
+      "file": "05_nettoyage_express.pdf",
+      "accuracy": 1.0,
+      "mismatches": {}
+    },
+    {
+      "file": "06_fournitures_laval_doublon.pdf",
+      "accuracy": 1.0,
+      "mismatches": {}
+    },
+    {
+      "file": "07_imprimerie_scan.pdf",
+      "accuracy": 1.0,
+      "mismatches": {}
+    },
+    {
+      "file": "08_fournisseur_inconnu.pdf",
+      "accuracy": 1.0,
+      "mismatches": {}
+    }
+  ]
+}

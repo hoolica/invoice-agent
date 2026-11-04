@@ -1,0 +1,42 @@
+[
+  {
+    "file": "01_fournitures_laval.pdf",
+    "scenario": "Clean invoice, everything consistent",
+    "expected_status": "APPROVED"
+  },
+  {
+    "file": "02_plomberie_st_hubert.pdf",
+    "scenario": "Abbreviated vendor name (fuzzy match) and QST miscalculated (9.5 %)",
+    "expected_status": "NEEDS_REVIEW"
+  },
+  {
+    "file": "03_imprimerie_rive_nord.pdf",
+    "scenario": "Subtotal above the purchase order's authorized amount",
+    "expected_status": "NEEDS_REVIEW"
+  },
+  {
+    "file": "04_northbridge_supply_en.pdf",
+    "scenario": "English invoice, Ontario, 13 % HST",
+    "expected_status": "APPROVED"
+  },
+  {
+    "file": "05_nettoyage_express.pdf",
+    "scenario": "Lines ≠ subtotal, closed purchase order, malformed QST number",
+    "expected_status": "NEEDS_REVIEW"
+  },
+  {
+    "file": "06_fournitures_laval_doublon.pdf",
+    "scenario": "Duplicate: same vendor and number as invoice 01",
+    "expected_status": "REJECTED"
+  },
+  {
+    "file": "07_imprimerie_scan.pdf",
+    "scenario": "Scanned invoice (image), no purchase order number",
+    "expected_status": "NEEDS_REVIEW"
+  },
+  {
+    "file": "08_fournisseur_inconnu.pdf",
+    "scenario": "Vendor not in the vendor master file",
+    "expected_status": "NEEDS_REVIEW"
+  }
+]

@@ -1,0 +1,32 @@
+{
+  "vendor_name": "Nettoyage Express Montréal inc.",
+  "vendor_address": "3400 rue Ontario Est, Montréal (Québec) H1W 1P9",
+  "vendor_gst_number": "856789012RT0001",
+  "vendor_qst_number": "124567890TQ001",
+  "invoice_number": "NEM-0057",
+  "invoice_date": "2026-10-14",
+  "due_date": "2026-10-28",
+  "po_number": "PO-1005",
+  "line_items": [
+    {
+      "description": "Entretien ménager bureaux (visites)",
+      "quantity": 4,
+      "unit_price": 125.0,
+      "amount": 500.0
+    },
+    {
+      "description": "Produits nettoyants",
+      "quantity": 1,
+      "unit_price": 80.0,
+      "amount": 80.0
+    }
+  ],
+  "subtotal": 600.0,
+  "gst_amount": 30.0,
+  "qst_amount": 59.85,
+  "hst_amount": null,
+  "total": 689.85,
+  "currency": "CAD",
+  "bill_to_name": "Groupe Démo inc.",
+  "extraction_notes": []
+}

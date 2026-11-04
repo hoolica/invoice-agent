@@ -1,0 +1,32 @@
+{
+  "vendor_name": "Northbridge Industrial Supply Ltd.",
+  "vendor_address": "77 Industrial Pkwy, Toronto, ON M9W 5T2",
+  "vendor_gst_number": "845678901RT0001",
+  "vendor_qst_number": null,
+  "invoice_number": "NB-104552",
+  "invoice_date": "2026-10-12",
+  "due_date": "2026-11-11",
+  "po_number": "PO-1004",
+  "line_items": [
+    {
+      "description": "Nitrile safety gloves, box of 100",
+      "quantity": 50,
+      "unit_price": 12.4,
+      "amount": 620.0
+    },
+    {
+      "description": "Steel shelving unit 72\"",
+      "quantity": 3,
+      "unit_price": 649.0,
+      "amount": 1947.0
+    }
+  ],
+  "subtotal": 2567.0,
+  "gst_amount": null,
+  "qst_amount": null,
+  "hst_amount": 333.71,
+  "total": 2900.71,
+  "currency": "CAD",
+  "bill_to_name": "Groupe Démo inc.",
+  "extraction_notes": []
+}

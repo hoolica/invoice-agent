@@ -1,0 +1,9 @@
+pydantic>=2.7
+google-genai>=1.0
+anthropic>=0.40
+rapidfuzz>=3.0
+python-dotenv>=1.0
+pytest>=8.0
+# Only needed to regenerate the test invoices:
+reportlab>=4.0
+pillow>=10.0

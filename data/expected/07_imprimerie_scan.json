@@ -1,0 +1,26 @@
+{
+  "vendor_name": "Imprimerie Rive-Nord ltée",
+  "vendor_address": "2100 ch. du Lac, Terrebonne (Québec) J6W 4K3",
+  "vendor_gst_number": "834567890RT0001",
+  "vendor_qst_number": "1234567890TQ0001",
+  "invoice_number": "IRN-26-0201",
+  "invoice_date": "2026-10-15",
+  "due_date": "2026-11-14",
+  "po_number": null,
+  "line_items": [
+    {
+      "description": "Conception graphique — logo et charte",
+      "quantity": 1,
+      "unit_price": 375.0,
+      "amount": 375.0
+    }
+  ],
+  "subtotal": 375.0,
+  "gst_amount": 18.75,
+  "qst_amount": 37.41,
+  "hst_amount": null,
+  "total": 431.16,
+  "currency": "CAD",
+  "bill_to_name": "Groupe Démo inc.",
+  "extraction_notes": []
+}

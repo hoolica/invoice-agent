@@ -1,0 +1,38 @@
+{
+  "vendor_name": "Fournitures de bureau Laval inc.",
+  "vendor_address": "455 boul. des Laurentides, Laval (Québec) H7G 2V1",
+  "vendor_gst_number": "812345678RT0001",
+  "vendor_qst_number": "1212345678TQ0001",
+  "invoice_number": "FBL-2026-0412",
+  "invoice_date": "2026-10-05",
+  "due_date": "2026-11-04",
+  "po_number": "PO-1001",
+  "line_items": [
+    {
+      "description": "Papier 8½ x 11, caisse de 10 rames",
+      "quantity": 20,
+      "unit_price": 8.5,
+      "amount": 170.0
+    },
+    {
+      "description": "Cartouche d'encre noire HP 962XL",
+      "quantity": 4,
+      "unit_price": 89.99,
+      "amount": 359.96
+    },
+    {
+      "description": "Chaise de bureau ergonomique",
+      "quantity": 2,
+      "unit_price": 245.0,
+      "amount": 490.0
+    }
+  ],
+  "subtotal": 1019.96,
+  "gst_amount": 51.0,
+  "qst_amount": 101.74,
+  "hst_amount": null,
+  "total": 1172.7,
+  "currency": "CAD",
+  "bill_to_name": "Groupe Démo inc.",
+  "extraction_notes": []
+}
