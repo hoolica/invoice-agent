@@ -18,7 +18,7 @@ flowchart LR
     D --> E[Matching<br/>fuzzy vendor + purchase order]
     E --> F[Duplicate detection]
     F --> G{Decision}
-    G --> H[(SQLite log<br/>tokens, cost, latency,<br/>prompt version)]
+    G --> H[(Database log<br/>tokens, cost, latency,<br/>prompt version)]
     G --> I[JSON result<br/>+ reasons]
 ```
 
@@ -37,7 +37,18 @@ python -m invoice_agent process data/invoices --extractor gemini --reset
 python -m invoice_agent report                   # costs and statuses
 python -m invoice_agent eval --extractor gemini  # field-by-field accuracy
 
-pytest -q                                        # 66 tests, no network calls
+pytest -q                                        # 122 tests, no network calls (also run on PostgreSQL if TEST_DATABASE_URL is set)
+```
+
+### Purchase orders and PostgreSQL
+
+```bash
+python -m invoice_agent import data/purchase_orders --extractor gemini   # CSV files, PDFs or images
+python -m invoice_agent po list                                          # amount used on each order
+python -m invoice_agent po confirm PO-1008 --vendor V003                 # after a human check
+
+# Optional: PostgreSQL instead of the SQLite file
+export DATABASE_URL=postgresql://user:password@localhost:5432/invoices
 ```
 
 ## Test invoices
@@ -72,6 +83,8 @@ To regenerate the invoices: `python scripts/generate_invoices.py`. The expected 
 - **Purchase orders.**
   - The authorized amount applies to all approved invoices on the order together, not to each invoice.
   - Invoices without an order are accepted from known vendors up to $500 before tax (`NO_PO_LIMIT`). The limit covers the vendor's total over 30 days, so splitting a purchase does not get around it. `po_required` in `vendors.csv` turns this off for a vendor.
+- **One database, two engines.** The same SQLAlchemy code runs on SQLite (default, nothing to install) and PostgreSQL (`DATABASE_URL`). Vendors, purchase orders and processed invoices live in it. Checks and saving share one exclusive transaction, so two processes cannot approve the same invoice or use up the same purchase order; a unique index is the last line of defence.
+- **Purchase order import.** `import` reads CSV files or PDFs. Existing records are never overwritten silently. An order read from a PDF is usable only if its lines add up and its vendor is known; otherwise it waits for `po confirm`.
 - **Explainable decisions.** CRITICAL means rejected, ERROR means review, warnings only means approved. Every issue has a code, a severity, a field and a message an accounts payable clerk can read.
 
 ## LangGraph version (`langgraph_agent/`)
@@ -87,7 +100,6 @@ graph TD;
 	valider(valider)
 	reparer(reparer)
 	signaler_humain(signaler_humain)
-	reverifier(reverifier)
 	enregistrer(enregistrer)
 	__end__([<p>__end__</p>]):::last
 	__start__ --> extraire;
@@ -95,14 +107,12 @@ graph TD;
 	extraire -.-> valider;
 	reparer -.-> enregistrer;
 	reparer -.-> valider;
-	reverifier -.-> enregistrer;
-	reverifier -.-> signaler_humain;
-	signaler_humain -.-> enregistrer;
-	signaler_humain -.-> reverifier;
+	signaler_humain --> enregistrer;
 	valider -.-> enregistrer;
 	valider -.-> reparer;
 	valider -.-> signaler_humain;
-	enregistrer --> __end__;
+	enregistrer -.-> __end__;
+	enregistrer -.-> signaler_humain;
 	classDef default fill:#f2f0ff,line-height:1.2
 	classDef first fill-opacity:0
 	classDef last fill:#bfb6fc
@@ -114,8 +124,7 @@ graph TD;
 | `valider` | Pydantic, then business rules + vendor/PO matching + duplicates, then decision | `Invoice`, `Pipeline.check`, `decide` |
 | `reparer` | Sends the Pydantic errors back to the LLM (max 2 times) | same repair prompt as the script |
 | `signaler_humain` | `interrupt()`: the graph pauses, state is checkpointed, resumes with `approuver` / `rejeter`. An unknown answer, or approving a document with no data, is refused and asked again | — |
-| `reverifier` | After an approval, runs the checks again: a duplicate that appeared during the pause is rejected, any other new problem goes back to the human | `Pipeline.check` |
-| `enregistrer` | Writes the transaction (tokens, cost, latency, prompt version, human decision) | `Store.save`, `Pipeline.new_tx` |
+| `enregistrer` | In one exclusive transaction, runs the checks again, then writes the result. A duplicate that appeared during the pause is rejected; any other new problem goes back to the human | `Pipeline.check`, `Store.save` |
 
 Routing rule: a **malformed answer** (schema error) goes to `reparer`, because re-reading can fix a formatting mistake. A **doubtful invoice** (wrong QST, PO exceeded, unknown vendor) goes straight to `signaler_humain`: the LLM must never be asked to "fix" an invoice so that it passes the checks. A certain rejection (duplicate) is logged without a human.
 
@@ -156,8 +165,8 @@ It is not worth it for one linear LLM call followed by checks, and it does not r
 |---|---|
 | `data/invoices` folder | Cloud Storage bucket (upload via signed URL) |
 | `python -m invoice_agent process` | Cloud Run or Apps Script triggered when a file arrives |
-| SQLite (`transactions`, `invoices`, views) | BigQuery tables and views |
-| `vendors.csv`, `purchase_orders.csv` | Reference data synced from the ERP |
+| PostgreSQL or SQLite | Cloud SQL for PostgreSQL; BigQuery for cost and volume analysis |
+| `import` command on CSV and PDF files | Reference data synced from the ERP |
 | `.env` (API key) | Service account + Secret Manager |
 
 ## Known limitations and next steps
@@ -165,7 +174,6 @@ It is not worth it for one linear LLM call followed by checks, and it does not r
 - The test set is small (8 synthetic invoices). The next step is to add real anonymized invoices and hard cases: multi-page invoices, handwritten invoices, credit notes.
 - No three-way match yet (purchase order ↔ receipt ↔ invoice), and no line-by-line check against the purchase order.
 - Taxes: only GST, QST and HST at 13 % or 15 %. Other provincial and US sales taxes go to review.
-- Duplicate and purchase order checks are not protected against two processes running at the same instant.
 - The model price table is maintained by hand.
 - Documents are processed one at a time. Higher volume would need batching and concurrency.
 - Human review is only a command-line pause/resume (LangGraph `interrupt`), not a real review interface.
@@ -179,12 +187,13 @@ invoice_agent/
   extractors.py   Gemini, Claude, mock + retries / self-repair / costs
   validation.py   Deterministic business rules
   matching.py     Vendors (fuzzy matching) and purchase orders
-  storage.py      SQLite log and tracking views
+  storage.py      Database (SQLite or PostgreSQL), exclusive transactions, tracking views
+  importing.py    Import of vendors and purchase orders (CSV, PDF)
   pipeline.py     Orchestration and decision
   evaluate.py     Evaluation against the reference set, regression detection
   cli.py          Command line
 data/             Invoices, expected results, vendors, purchase orders
 scripts/          Test invoice generation and live demo
 langgraph_agent/  Same agent as a LangGraph graph (graphe.py) + example script (__main__.py)
-tests/            66 pytest tests (no network)
+tests/            122 pytest tests (no network)
 ```

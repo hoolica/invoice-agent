@@ -8,22 +8,14 @@ import pytest
 from invoice_agent import config
 from invoice_agent.extractors import BaseExtractor, ExtractionError, GeminiExtractor, MockExtractor
 from invoice_agent.pipeline import Pipeline
-from invoice_agent.storage import Store
 
 INVOICES = config.DATA_DIR / "invoices"
 VALID_JSON = (config.DATA_DIR / "expected" / "01_fournitures_laval.json").read_text(encoding="utf-8")
 
 
 @pytest.fixture
-def pipeline_factory(tmp_path):
-    def make(extractor):
-        return Pipeline(extractor=extractor, store=Store(tmp_path / "t.db"), results_dir=tmp_path / "results")
-    return make
-
-
-@pytest.fixture(autouse=True)
-def no_sleep(monkeypatch):
-    monkeypatch.setattr("invoice_agent.extractors.time.sleep", lambda s: None)
+def pipeline_factory(store, tmp_path):
+    return lambda extractor: Pipeline(extractor, store, results_dir=tmp_path / "results")
 
 
 def test_end_to_end_statuses_match_scenarios(pipeline_factory):

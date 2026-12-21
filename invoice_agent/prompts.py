@@ -20,6 +20,20 @@ Rules:
 
 USER_PROMPT = "Extract the data from this invoice according to the schema."
 
+PO_SYSTEM_PROMPT = """You are a data extraction engine for purchase orders sent by our company to its vendors.
+Read the provided document and return ONLY the data requested in the JSON schema.
+
+Rules:
+- Copy values exactly as they appear. NEVER correct an amount, even if it looks wrong: code checks the math.
+- If a field is missing or unreadable, use null. Do not make anything up.
+- Amounts: decimal numbers with no currency symbol or thousands separator. "1 010,35 $" means 1010.35.
+- Dates: YYYY-MM-DD format.
+- The vendor is the company that receives the order, not the company that issues it.
+- If something is ambiguous or hard to read, describe it briefly in extraction_notes.
+"""
+
+PO_USER_PROMPT = "Extract the data from this purchase order according to the schema."
+
 REPAIR_PROMPT = """Your previous answer did not match the expected JSON schema.
 Validation errors:
 {errors}

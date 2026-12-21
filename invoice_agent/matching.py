@@ -10,12 +10,10 @@
 
 from __future__ import annotations
 
-import csv
 import re
 import unicodedata
 from dataclasses import dataclass
 from decimal import Decimal
-from pathlib import Path
 
 from rapidfuzz import fuzz
 
@@ -40,9 +38,9 @@ def normalize_name(name: str) -> str:
 class Vendor:
     vendor_id: str
     name: str
-    gst_number: str
-    qst_number: str
-    province: str
+    gst_number: str | None
+    qst_number: str | None
+    province: str | None
     po_required: str = "no"  # "yes": never accept an invoice without a PO
 
 
@@ -56,26 +54,10 @@ class VendorMatch:
 @dataclass
 class PurchaseOrder:
     po_number: str
-    vendor_id: str
+    vendor_id: str | None
     amount_before_tax: Decimal
     status: str
     currency: str = "CAD"
-
-
-def load_vendors(path: Path | None = None) -> list[Vendor]:
-    path = path or config.DATA_DIR / "vendors.csv"
-    with open(path, encoding="utf-8") as f:
-        return [Vendor(**row) for row in csv.DictReader(f)]
-
-
-def load_purchase_orders(path: Path | None = None) -> dict[str, PurchaseOrder]:
-    path = path or config.DATA_DIR / "purchase_orders.csv"
-    with open(path, encoding="utf-8") as f:
-        return {
-            r["po_number"]: PurchaseOrder(r["po_number"], r["vendor_id"], Decimal(r["amount_before_tax"]), r["status"],
-                                          r["currency"])
-            for r in csv.DictReader(f)
-        }
 
 
 def name_score(a: str | None, b: str | None) -> float:
@@ -134,19 +116,18 @@ def normalize_po(po_number: str | None) -> str | None:
     return (po_number or "").strip().upper() or None
 
 
-def check_purchase_order(inv: Invoice, vendor: Vendor | None, pos: dict[str, PurchaseOrder],
+def check_purchase_order(inv: Invoice, vendor: Vendor | None, po: PurchaseOrder | None,
                          already_billed: Decimal = Decimal("0")) -> list[Issue]:
-    """already_billed: subtotals already approved, on this PO or, without a PO, for this vendor recently."""
-    po_number = normalize_po(inv.po_number)
-    if po_number is None:
+    """po: the order named on the invoice, None if it is not in the database.
+    already_billed: subtotals already approved, on this PO or, without a PO, for this vendor recently."""
+    if normalize_po(inv.po_number) is None:
         return check_without_po(inv, vendor, already_billed)
-    po = pos.get(po_number)
     if po is None:
         return [Issue("PO_UNKNOWN", ERROR, f"Purchase order {inv.po_number} not found", "po_number")]
     issues: list[Issue] = []
     if po.status != "OPEN":
         issues.append(Issue("PO_CLOSED", ERROR, f"Purchase order {po.po_number} has status {po.status}", "po_number"))
-    if vendor and po.vendor_id != vendor.vendor_id:
+    if vendor and po.vendor_id and po.vendor_id != vendor.vendor_id:
         issues.append(Issue("PO_OTHER_VENDOR", ERROR,
                             f"{po.po_number} belongs to vendor {po.vendor_id}, not {vendor.vendor_id}",
                             "po_number"))

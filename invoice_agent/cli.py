@@ -1,4 +1,4 @@
-"""Command-line interface: process, eval, annotate, report."""
+"""Command-line interface: import, po, process, eval, annotate, report."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from pathlib import Path
 from . import config
 from .evaluate import BASELINE, DRAFT_KEY, DRAFT_TEXT, find_regressions, run_eval, save_report
 from .extractors import get_extractor
+from .importing import import_path
 from .pipeline import Pipeline
 from .prompts import PROMPT_VERSION
 from .storage import Store
@@ -17,9 +18,43 @@ from .storage import Store
 ICONS = {"APPROVED": "✅", "NEEDS_REVIEW": "🟡", "REJECTED": "⛔", "FAILED": "❌"}
 
 
+def open_store(reset: bool = False) -> Store:
+    """reset: start again from the demo vendors and purchase orders in data/ (local databases only)."""
+    store = Store(create=not reset)
+    if reset:
+        store.reset()
+        import_path(store, config.DATA_DIR)
+    return store
+
+
+def cmd_import(args) -> int:
+    store = open_store()
+    reader = None
+    if any(config.is_document(p) for path in args.paths for p in config.list_files(Path(path))):
+        reader = get_extractor(args.extractor)
+    icons = {"created": "+", "updated": "~", "unchanged": "=", "conflict": "≠", "to_confirm": "?", "invalid": "✗"}
+    report = [r for path in args.paths for r in import_path(store, Path(path), reader, args.update)]
+    for r in report:
+        print(f"{icons[r.outcome]} {r.outcome:<10} {r.kind:<15} {r.key}" + (f"  — {r.message}" if r.message else ""))
+    if any(r.outcome == "conflict" for r in report):
+        print("\nConflict: the record already exists with other values. Check it, then use --update to replace it.")
+    return 1 if any(r.outcome in ("conflict", "invalid") for r in report) else 0
+
+
+def cmd_po(args) -> int:
+    store = open_store()
+    if args.action == "confirm":
+        store.confirm_purchase_order(args.po_number.strip().upper(), args.vendor)
+        print(f"{args.po_number} is open.")
+        return 0
+    for r in store.query("SELECT * FROM purchase_orders ORDER BY po_number"):
+        used = store.approved_on_po(r["po_number"])
+        print(f"{r['po_number']:<12} {r['status']:<11} {r['vendor_id'] or '?':<6} "
+              f"{used:>12.2f} / {r['amount_before_tax']:.2f} {r['currency']}  {r['source'] or ''}")
+    return 0
+
+
 def cmd_process(args) -> int:
-    if args.reset and config.DB_PATH.exists():
-        config.DB_PATH.unlink()
     files: list[Path] = []
     for p in map(Path, args.paths):
         files += config.list_documents(p)
@@ -27,7 +62,10 @@ def cmd_process(args) -> int:
         print("No document (PDF, PNG, JPG) found.")
         return 1
 
-    pipeline = Pipeline(extractor=get_extractor(args.extractor), store=Store())
+    store = open_store(args.reset)
+    if not store.vendors():
+        print("Note: no vendor in the database, every invoice will need a review. See: invoice_agent import\n")
+    pipeline = Pipeline(extractor=get_extractor(args.extractor), store=store)
     print(f"Extractor: {pipeline.extractor.name} ({pipeline.extractor.model})\n")
     for f in files:
         r = pipeline.process(f)
@@ -43,7 +81,7 @@ def cmd_process(args) -> int:
         if r.get("fatal"):
             print("\n⛔ Batch stopped: the remaining invoices would fail for the same reason.")
             break
-    print(f"\nJSON results: {pipeline.results_dir}\nSQLite log: {config.DB_PATH}")
+    print(f"\nJSON results: {pipeline.results_dir}\nDatabase: {store.label}")
     return 0
 
 
@@ -114,7 +152,7 @@ def cmd_annotate(args) -> int:
 
 
 def cmd_report(args) -> int:
-    store = Store()
+    store = open_store()
     print("Costs by model and prompt version:")
     for r in store.query("SELECT * FROM v_cost_by_model"):
         print("  " + ", ".join(f"{k}={r[k]}" for k in r.keys()))
@@ -127,10 +165,22 @@ def cmd_report(args) -> int:
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="invoice_agent", description="Vendor invoice processing agent")
     sub = p.add_subparsers(dest="cmd", required=True)
+    si = sub.add_parser("import", help="Import vendors and purchase orders (CSV, PDF, images)")
+    si.add_argument("paths", nargs="+")
+    si.add_argument("--extractor", choices=["gemini", "claude", "mock"], help="Used to read PDFs and images")
+    si.add_argument("--update", action="store_true", help="Replace records that have changed")
+    si.set_defaults(func=cmd_import)
+    so = sub.add_parser("po", help="List purchase orders, or confirm one read from a document")
+    so_sub = so.add_subparsers(dest="action", required=True)
+    so_sub.add_parser("list")
+    sc = so_sub.add_parser("confirm")
+    sc.add_argument("po_number")
+    sc.add_argument("--vendor", help="vendor_id, if it was not recognized")
+    so.set_defaults(func=cmd_po)
     sp = sub.add_parser("process", help="Process invoice PDFs")
     sp.add_argument("paths", nargs="+")
     sp.add_argument("--extractor", choices=["gemini", "claude", "mock"])
-    sp.add_argument("--reset", action="store_true", help="Start from an empty log")
+    sp.add_argument("--reset", action="store_true", help="Erase the local database and start from the demo data")
     sp.set_defaults(func=cmd_process)
     se = sub.add_parser("eval", help="Evaluate extraction against the reference set")
     se.add_argument("--extractor", choices=["gemini", "claude", "mock"])
@@ -147,7 +197,11 @@ def main(argv=None) -> int:
     sr = sub.add_parser("report", help="Summary of costs and statuses")
     sr.set_defaults(func=cmd_report)
     args = p.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except (ValueError, FileNotFoundError, RuntimeError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
