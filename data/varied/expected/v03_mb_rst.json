@@ -1,0 +1,32 @@
+{
+  "vendor_name": "Red River Packaging Co.",
+  "vendor_address": "1500 Portage Ave, Winnipeg, MB R3G 0W4",
+  "vendor_gst_number": "703456789RT0001",
+  "vendor_qst_number": null,
+  "invoice_number": "RRP/26/0915",
+  "invoice_date": "2026-10-09",
+  "invoice_date_text": "09/10/2026",
+  "due_date": "2026-10-25",
+  "due_date_text": "25/10/2026",
+  "po_number": "PO-2003",
+  "currency": "CAD",
+  "bill_to_name": "Groupe Démo inc.",
+  "line_items": [
+    {
+      "description": "Corrugated boxes, bundle",
+      "quantity": 30,
+      "unit_price": 21.75,
+      "amount": 652.5
+    }
+  ],
+  "subtotal": 652.5,
+  "discount_amount": null,
+  "shipping_amount": null,
+  "gst_amount": 32.63,
+  "qst_amount": null,
+  "hst_amount": null,
+  "pst_amount": 45.68,
+  "sales_tax_amount": null,
+  "total": 730.81,
+  "extraction_notes": []
+}

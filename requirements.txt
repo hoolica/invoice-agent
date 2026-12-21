@@ -14,3 +14,4 @@ langgraph-checkpoint-postgres>=3.0
 # Only needed to regenerate the test invoices:
 reportlab>=4.0
 pillow>=10.0
+pypdfium2>=4.30

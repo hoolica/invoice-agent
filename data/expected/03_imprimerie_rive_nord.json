@@ -5,7 +5,9 @@
   "vendor_qst_number": "1234567890TQ0001",
   "invoice_number": "IRN-26-0193",
   "invoice_date": "2026-10-09",
+  "invoice_date_text": "2026-10-09",
   "due_date": "2026-11-08",
+  "due_date_text": "2026-11-08",
   "po_number": "PO-1003",
   "line_items": [
     {

@@ -62,7 +62,7 @@ def test_hst_13_percent_ontario_is_valid():
 
 def test_hst_and_qst_together_is_incoherent():
     inv = make(gst_amount=None, hst_amount=13.0, total=122.98)
-    assert "HST_AND_QST" in codes(inv)
+    assert "TAX_REGIME" in codes(inv)
 
 
 def test_malformed_tax_numbers():

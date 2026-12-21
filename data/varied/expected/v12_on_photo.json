@@ -1,0 +1,38 @@
+{
+  "vendor_name": "Great Lakes Catering Inc.",
+  "vendor_address": "18 Bay St, Toronto, ON M5J 2N8",
+  "vendor_gst_number": "709012345RT0001",
+  "vendor_qst_number": null,
+  "invoice_number": "C-9913",
+  "invoice_date": "2026-10-21",
+  "invoice_date_text": "Oct 21, 2026",
+  "due_date": null,
+  "due_date_text": null,
+  "po_number": null,
+  "currency": "CAD",
+  "bill_to_name": "Groupe Démo inc.",
+  "line_items": [
+    {
+      "description": "Lunch platter, 20 people",
+      "quantity": 1,
+      "unit_price": 310.0,
+      "amount": 310.0
+    },
+    {
+      "description": "Coffee urn",
+      "quantity": 2,
+      "unit_price": 38.0,
+      "amount": 76.0
+    }
+  ],
+  "subtotal": 386.0,
+  "discount_amount": null,
+  "shipping_amount": null,
+  "gst_amount": null,
+  "qst_amount": null,
+  "hst_amount": 50.18,
+  "pst_amount": null,
+  "sales_tax_amount": null,
+  "total": 436.18,
+  "extraction_notes": []
+}

@@ -294,6 +294,7 @@ def main() -> None:
         d.setdefault("currency", "CAD")
         d.setdefault("bill_to_name", "Groupe Démo inc.")
         d.setdefault("extraction_notes", [])
+        d["invoice_date_text"], d["due_date_text"] = d["invoice_date"], d["due_date"]
         pdf = INVOICES_DIR / f"{sc['file']}.pdf"
         render_pdf(sc, pdf)
         if sc["scan"]:

@@ -1,0 +1,38 @@
+{
+  "vendor_name": "Quincaillerie Boréale inc.",
+  "vendor_address": "33 rue Racine, Saguenay (Québec) G7H 1S1",
+  "vendor_gst_number": "708901234RT0001",
+  "vendor_qst_number": "1208901234TQ0001",
+  "invoice_number": "QB-4410",
+  "invoice_date": "2026-10-14",
+  "invoice_date_text": "14 oct. 2026",
+  "due_date": "2026-11-13",
+  "due_date_text": "13 nov. 2026",
+  "po_number": "PO-2008",
+  "currency": "CAD",
+  "bill_to_name": "Groupe Démo inc.",
+  "line_items": [
+    {
+      "description": "Perceuse 20 V",
+      "quantity": 3,
+      "unit_price": 189.99,
+      "amount": 569.97
+    },
+    {
+      "description": "Jeu de mèches",
+      "quantity": 5,
+      "unit_price": 24.5,
+      "amount": 122.5
+    }
+  ],
+  "subtotal": 692.47,
+  "discount_amount": 50.0,
+  "shipping_amount": 22.5,
+  "gst_amount": 33.25,
+  "qst_amount": 66.33,
+  "hst_amount": null,
+  "pst_amount": null,
+  "sales_tax_amount": null,
+  "total": 764.55,
+  "extraction_notes": []
+}

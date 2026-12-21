@@ -13,13 +13,14 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 
 from rapidfuzz import fuzz
 
-from . import config
+from . import config, taxes
 from .schema import Invoice
-from .validation import ERROR, WARNING, D, Issue, fmt
+from .validation import ERROR, WARNING, D, Issue, fmt, matches, parse_date, percent
 
 LEGAL_SUFFIXES = r"\b(inc|incorporee|ltee|ltd|limitee|limited|llc|corp|corporation|enr|senc|cie|co)\b\.?"
 ABBREVIATIONS = {r"\bst\b": "saint", r"\bste\b": "sainte", r"\bmtl\b": "montreal", r"\b&\b": "et"}
@@ -41,6 +42,7 @@ class Vendor:
     gst_number: str | None
     qst_number: str | None
     province: str | None
+    country: str = "CA"
     po_required: str = "no"  # "yes": never accept an invoice without a PO
 
 
@@ -105,6 +107,12 @@ def check_vendor(inv: Invoice, m: VendorMatch) -> list[Issue]:
                             "vendor_gst_number"))
     if m.vendor.province == "QC" and inv.gst_amount and inv.qst_amount is None:
         issues.append(Issue("QST_MISSING", ERROR, "Quebec vendor billed GST but no QST", "qst_amount"))
+    on = parse_date(inv.invoice_date) or date.today()
+    current = taxes.hst_rate(m.vendor.province, on)
+    if inv.hst_amount and inv.net_amount and current and taxes.hst_rate(m.vendor.province, date(2020, 1, 1)) != current \
+            and not matches(D(inv.hst_amount), D(inv.net_amount), [current]):
+        issues.append(Issue("HST_OLD_RATE", ERROR, f"{m.vendor.province} vendor: HST is {percent([current])} since "
+                            f"{taxes.HST[m.vendor.province][-1][0]}", "hst_amount"))
     if inv.vendor_qst_number and m.vendor.qst_number and inv.vendor_qst_number != m.vendor.qst_number:
         issues.append(Issue("QST_NUMBER_MISMATCH", ERROR,
                             f"Invoice QST number {inv.vendor_qst_number} ≠ vendor record {m.vendor.qst_number}",
@@ -131,14 +139,14 @@ def check_purchase_order(inv: Invoice, vendor: Vendor | None, po: PurchaseOrder 
         issues.append(Issue("PO_OTHER_VENDOR", ERROR,
                             f"{po.po_number} belongs to vendor {po.vendor_id}, not {vendor.vendor_id}",
                             "po_number"))
-    if inv.currency.upper() != po.currency:
+    if inv.currency != po.currency:
         issues.append(Issue("PO_CURRENCY_MISMATCH", ERROR,
                             f"Invoice in {inv.currency}, {po.po_number} in {po.currency}", "currency"))
-    elif inv.subtotal is not None:
+    elif inv.net_amount is not None:
         limit = po.amount_before_tax * (1 + config.PO_OVERRUN_TOLERANCE)
-        if already_billed + D(inv.subtotal) > limit:
+        if already_billed + D(inv.net_amount) > limit:
             issues.append(Issue("PO_EXCEEDED", ERROR,
-                                f"Subtotal {fmt(D(inv.subtotal))} + already approved {fmt(already_billed)} > "
+                                f"Amount before tax {fmt(D(inv.net_amount))} + already approved {fmt(already_billed)} > "
                                 f"authorized amount {fmt(po.amount_before_tax)} on {po.po_number}", "subtotal"))
     return issues
 
@@ -150,12 +158,12 @@ def check_without_po(inv: Invoice, vendor: Vendor | None, already_billed: Decima
         reason = "unknown vendor"
     elif vendor.po_required == "yes":
         reason = f"{vendor.name} requires one"
-    elif inv.currency.upper() != "CAD":
+    elif inv.currency != "CAD":
         reason = f"the no-PO limit is in CAD, invoice in {inv.currency}"
-    elif inv.subtotal is None:
+    elif inv.net_amount is None:
         reason = "amount before tax unknown"
-    elif already_billed + D(inv.subtotal) > limit:
-        reason = (f"subtotal {fmt(D(inv.subtotal))} + {fmt(already_billed)} approved without a PO in the last "
+    elif already_billed + D(inv.net_amount) > limit:
+        reason = (f"{fmt(D(inv.net_amount))} + {fmt(already_billed)} approved without a PO in the last "
                   f"{config.NO_PO_WINDOW_DAYS} days > {fmt(limit)}")
     else:
         return [Issue("NO_PO_ACCEPTED", WARNING, f"No purchase order, within the {fmt(limit)} limit", "po_number")]

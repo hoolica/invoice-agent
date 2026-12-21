@@ -1,0 +1,32 @@
+{
+  "vendor_name": "Halifax Rope & Rigging Ltd.",
+  "vendor_address": "12 Water St, Halifax, NS B3J 1S1",
+  "vendor_gst_number": "705678901RT0001",
+  "vendor_qst_number": null,
+  "invoice_number": "HRR-5561",
+  "invoice_date": "2026-10-20",
+  "invoice_date_text": "20-Oct-2026",
+  "due_date": null,
+  "due_date_text": null,
+  "po_number": "PO-2005",
+  "currency": "CAD",
+  "bill_to_name": "Groupe Démo inc.",
+  "line_items": [
+    {
+      "description": "Winch cable 30 m",
+      "quantity": 2,
+      "unit_price": 199.0,
+      "amount": 398.0
+    }
+  ],
+  "subtotal": 398.0,
+  "discount_amount": null,
+  "shipping_amount": null,
+  "gst_amount": null,
+  "qst_amount": null,
+  "hst_amount": 59.7,
+  "pst_amount": null,
+  "sales_tax_amount": null,
+  "total": 457.7,
+  "extraction_notes": []
+}

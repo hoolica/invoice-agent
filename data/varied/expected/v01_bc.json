@@ -1,0 +1,38 @@
+{
+  "vendor_name": "Pacific Marine Supply Ltd.",
+  "vendor_address": "410 Harbour Rd, Vancouver, BC V6A 1E1",
+  "vendor_gst_number": "701234567RT0001",
+  "vendor_qst_number": null,
+  "invoice_number": "PMS-20418",
+  "invoice_date": "2026-10-05",
+  "invoice_date_text": "October 5, 2026",
+  "due_date": "2026-11-04",
+  "due_date_text": "November 4, 2026",
+  "po_number": "PO-2001",
+  "currency": "CAD",
+  "bill_to_name": "Groupe Démo inc.",
+  "line_items": [
+    {
+      "description": "Mooring rope 16 mm, 50 m",
+      "quantity": 4,
+      "unit_price": 118.5,
+      "amount": 474.0
+    },
+    {
+      "description": "Fender, large",
+      "quantity": 6,
+      "unit_price": 42.0,
+      "amount": 252.0
+    }
+  ],
+  "subtotal": 726.0,
+  "discount_amount": null,
+  "shipping_amount": null,
+  "gst_amount": 36.3,
+  "qst_amount": null,
+  "hst_amount": null,
+  "pst_amount": 50.82,
+  "sales_tax_amount": null,
+  "total": 813.12,
+  "extraction_notes": []
+}

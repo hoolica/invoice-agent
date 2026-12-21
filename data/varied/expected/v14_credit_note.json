@@ -1,0 +1,32 @@
+{
+  "vendor_name": "Quincaillerie Boréale inc.",
+  "vendor_address": "33 rue Racine, Saguenay (Québec) G7H 1S1",
+  "vendor_gst_number": "708901234RT0001",
+  "vendor_qst_number": "1208901234TQ0001",
+  "invoice_number": "NC-0071",
+  "invoice_date": "2026-10-23",
+  "invoice_date_text": "2026-10-23",
+  "due_date": null,
+  "due_date_text": null,
+  "po_number": "PO-2008",
+  "currency": "CAD",
+  "bill_to_name": "Groupe Démo inc.",
+  "line_items": [
+    {
+      "description": "Retour : perceuse 20 V",
+      "quantity": -1,
+      "unit_price": 189.99,
+      "amount": -189.99
+    }
+  ],
+  "subtotal": -189.99,
+  "discount_amount": null,
+  "shipping_amount": null,
+  "gst_amount": -9.5,
+  "qst_amount": -18.95,
+  "hst_amount": null,
+  "pst_amount": null,
+  "sales_tax_amount": null,
+  "total": -218.44,
+  "extraction_notes": []
+}

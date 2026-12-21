@@ -1,0 +1,32 @@
+{
+  "vendor_name": "Pacific Marine Supply Ltd.",
+  "vendor_address": "410 Harbour Rd, Vancouver, BC V6A 1E1",
+  "vendor_gst_number": "701234567RT0001",
+  "vendor_qst_number": null,
+  "invoice_number": "PMS-20502",
+  "invoice_date": "2026-10-22",
+  "invoice_date_text": "October 22, 2026",
+  "due_date": null,
+  "due_date_text": null,
+  "po_number": "PO-2001",
+  "currency": "CAD",
+  "bill_to_name": "Groupe Démo inc.",
+  "line_items": [
+    {
+      "description": "Anchor chain 10 mm",
+      "quantity": 1,
+      "unit_price": 640.0,
+      "amount": 640.0
+    }
+  ],
+  "subtotal": 640.0,
+  "discount_amount": null,
+  "shipping_amount": null,
+  "gst_amount": 32.0,
+  "qst_amount": null,
+  "hst_amount": null,
+  "pst_amount": 51.2,
+  "sales_tax_amount": null,
+  "total": 723.2,
+  "extraction_notes": []
+}

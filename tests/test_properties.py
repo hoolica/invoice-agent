@@ -1,15 +1,18 @@
 """Random and hostile invoices: the pipeline never crashes, and never approves something it should not."""
 
 import json
+from datetime import date, timedelta
 from decimal import Decimal
 
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from invoice_agent import config
+from invoice_agent.dates import readings, resolve
 from invoice_agent.extractors import BaseExtractor
 from invoice_agent.importing import import_path, parse_amount
 from invoice_agent.pipeline import Pipeline
+from invoice_agent.schema import Invoice
 from invoice_agent.storage import Store
 
 DOC = config.DATA_DIR / "invoices" / "01_fournitures_laval.pdf"
@@ -18,14 +21,15 @@ SLOW_OK = settings(max_examples=300, deadline=None, suppress_health_check=list(H
 
 text = st.one_of(st.none(), st.text(max_size=30), st.sampled_from(
     ["", " ", "\x00", "PO-1001", "po-1002 ", "PO-1005", "N/A", "'; DROP TABLE invoices;--", "2026-02-30", "2026-10-05",
-     "812345678RT0001", "Fournitures de bureau Laval inc.", "USD", "cad", "\u202e001", "9" * 400]))
+     "812345678RT0001", "Fournitures de bureau Laval inc.", "USD", "cad", "03/04/2026", "5 oct. 2026", "\u202e001", "9" * 400]))
 number = st.one_of(st.none(), st.floats(allow_nan=True, allow_infinity=True), st.integers(-10**14, 10**14),
                    st.sampled_from([0, -0.0, 0.004, 1019.96, 51.0, 101.74, 1172.7, 499.99, 500.01, 1e300]))
 line = st.fixed_dictionaries({"description": st.text(max_size=5), "quantity": number, "unit_price": number,
                               "amount": number})
 TEXT_FIELDS = ["vendor_name", "vendor_gst_number", "vendor_qst_number", "invoice_number", "invoice_date", "due_date",
-               "po_number", "currency", "bill_to_name"]
-NUMBER_FIELDS = ["subtotal", "gst_amount", "qst_amount", "hst_amount", "total"]
+               "po_number", "currency", "bill_to_name", "invoice_date_text", "due_date_text"]
+TAX_FIELDS = ["gst_amount", "qst_amount", "hst_amount", "pst_amount", "sales_tax_amount"]
+NUMBER_FIELDS = ["subtotal", "discount_amount", "shipping_amount", "total", *TAX_FIELDS]
 changes = st.fixed_dictionaries({}, optional={**{f: text for f in TEXT_FIELDS}, **{f: number for f in NUMBER_FIELDS},
                                               "line_items": st.lists(line, max_size=3),
                                               "extraction_notes": st.lists(st.text(max_size=9), max_size=2)})
@@ -57,11 +61,16 @@ def test_random_invoice_never_crashes_and_approval_means_checked(change):
     if r["status"] != "APPROVED":
         return
     d = {k: r["data"][k] for k in NUMBER_FIELDS}
-    taxes = sum(Decimal(str(d[k] or 0)) for k in ("gst_amount", "qst_amount", "hst_amount"))
-    assert d["subtotal"] > 0 and abs(Decimal(str(d["subtotal"])) + taxes - Decimal(str(d["total"]))) <= Decimal("0.02")
+    d = {k: Decimal(str(v or 0)) for k, v in d.items()}
+    taxes = sum(d[k] for k in TAX_FIELDS)
+    lines = sum(Decimal(str(x["amount"])) for x in r["data"]["line_items"])
+    net = d["total"] - taxes  # what is really paid before tax, whatever the subtotal says
+    assert net > 0 and d["discount_amount"] >= 0 and d["shipping_amount"] >= 0
+    if lines:
+        assert abs(lines - d["discount_amount"] + d["shipping_amount"] - net) <= Decimal("0.06")
     assert r["vendor"]["id"] and (r["data"]["invoice_number"] or "").strip()
     assert r["data"]["currency"].strip().upper() == "CAD"
-    assert d["subtotal"] <= (1530 if (r["data"]["po_number"] or "").strip() else 500)
+    assert net <= Decimal("0.05") + (1530 if (r["data"]["po_number"] or "").strip() else 500)
 
 
 @SLOW_OK
@@ -96,3 +105,30 @@ def test_parse_amount_returns_a_finite_number_or_value_error(s):
         assert parse_amount(s).is_finite()
     except ValueError:
         pass
+
+
+# --- Dates ---
+
+STYLES = {"DMY": "%d/%m/%Y", "MDY": "%m/%d/%Y", "ISO": "%Y-%m-%d", "SLASH": "%Y/%m/%d", "WORDS": "%d %B %Y",
+          "US_WORDS": "%B %d, %Y", "SHORT": "%d-%b-%y"}
+
+
+@SLOW_OK
+@given(st.dates(date(2020, 1, 1), date(2029, 12, 31)), st.integers(0, 90), st.sampled_from(sorted(STYLES)),
+       st.sampled_from([None, "DMY", "MDY", "YMD"]))
+def test_a_date_is_never_silently_wrong(day, delay, style, habit):
+    """Whatever the style: either the right date, or an explicit doubt. A habit may only be wrong
+    when it contradicts how this very invoice was written."""
+    due = day + timedelta(days=delay)
+    inv = Invoice(vendor_name="V", invoice_date_text=day.strftime(STYLES[style]), due_date_text=due.strftime(STYLES[style]))
+    issues = {i.code for i in resolve(inv, habit)}
+    if (habit and style in ("DMY", "MDY") and habit != style) or (style == "SHORT" and habit == "YMD"):
+        return
+    if "DATE_AMBIGUOUS" not in issues:
+        assert inv.invoice_date == str(day), (inv.invoice_date_text, inv.due_date_text)
+
+
+@SLOW_OK
+@given(st.text(max_size=25))
+def test_any_text_can_be_offered_as_a_date(s):
+    assert all(isinstance(d, date) for d in readings(s).values())

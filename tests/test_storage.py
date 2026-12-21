@@ -16,7 +16,7 @@ DOC = config.DATA_DIR / "invoices" / "01_fournitures_laval.pdf"
 
 def row(**kw):
     return {"vendor_id": "V001", "vendor_name": "Laval", "vendor_gst_number": None, "invoice_number": "A-1",
-            "invoice_date": None, "po_number": None, "currency": "CAD", "subtotal": 10.0, "total": 10.0,
+            "invoice_date": None, "po_number": None, "currency": "CAD", "net_amount": 10.0, "total": 10.0,
             "status": "APPROVED", "issues": [], "data": {}, **kw}
 
 
@@ -64,7 +64,7 @@ def test_same_run_saved_twice_is_logged_once(store):
 
 def test_amounts_add_up_to_the_cent(store):
     for i in range(30):
-        store.save(tx(store), row(invoice_number=f"N{i}", subtotal=0.1, po_number="PO-1001"))
+        store.save(tx(store), row(invoice_number=f"N{i}", net_amount=0.1, po_number="PO-1001"))
     assert store.approved_on_po("PO-1001") == Decimal("3.00")
 
 

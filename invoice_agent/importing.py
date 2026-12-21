@@ -93,6 +93,7 @@ def import_vendor(store: Store, row: dict, source: str, update: bool) -> Importe
     values = {"vendor_id": key, "name": required(row, "name"), "po_required": po_required,
               "gst_number": re.sub(r"\s", "", row.get("gst_number", "")).upper() or None,
               "qst_number": re.sub(r"\s", "", row.get("qst_number", "")).upper() or None,
+              "country": (row.get("country") or "CA").upper(),
               "province": row.get("province", "").upper() or None}
     return Imported("vendor", key, store.upsert(vendors_t, values, update))
 

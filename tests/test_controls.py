@@ -52,6 +52,14 @@ def test_missing_subtotal_needs_review(pipeline):
     assert status == REVIEW and "MISSING_FIELD" in codes
 
 
+@pytest.mark.parametrize("field", ["invoice_number", "vendor_name"])
+@pytest.mark.parametrize("value", ["", " ", "---", "\u200b"])
+def test_field_without_any_letter_or_digit_is_missing(pipeline, field, value):
+    """An invoice number made of spaces would also escape the duplicate check."""
+    status, codes = check(pipeline, invoice(**{field: value}))
+    assert status == REVIEW and "MISSING_FIELD" in codes
+
+
 @pytest.mark.parametrize("subtotal", [-100.0, 0.0])
 def test_non_positive_amount_needs_review(pipeline, subtotal):
     status, codes = check(pipeline, invoice(**amounts(subtotal)))
@@ -157,3 +165,31 @@ def test_no_po_from_unknown_vendor_needs_review(pipeline):
     status, codes = check(pipeline, invoice(po_number=None, vendor_name="Inconnu", vendor_gst_number=None,
                                             **amounts(100.0)))
     assert status == REVIEW and "UNKNOWN_VENDOR" in codes
+
+
+# --- Dates and provinces, with the vendor record ---
+
+def test_ambiguous_date_needs_review(pipeline):
+    status, codes = check(pipeline, invoice(invoice_date_text="03/04/2026", due_date_text=None, due_date=None))
+    assert status == REVIEW and "DATE_AMBIGUOUS" in codes
+
+
+def test_us_vendor_writes_the_month_first(pipeline):
+    with pipeline.store.transaction() as c:
+        c.execute(vendors_t.update().where(vendors_t.c.vendor_id == "V001").values(country="US"))
+    inv = invoice(invoice_date_text="03/04/2026", due_date_text=None, due_date=None)
+    assert "DATE_AMBIGUOUS" not in check(pipeline, inv)[1] and inv.invoice_date == "2026-03-04"
+
+
+def test_nova_scotia_vendor_still_billing_the_old_rate_needs_review(pipeline):
+    with pipeline.store.transaction() as c:
+        c.execute(vendors_t.update().where(vendors_t.c.vendor_id == "V001").values(province="NS"))
+    old = invoice(**{**amounts(1000.0), "gst_amount": None, "qst_amount": None, "hst_amount": 150.0, "total": 1150.0})
+    assert "HST_OLD_RATE" in check(pipeline, old)[1]
+
+
+def test_po_amount_includes_shipping_and_discount(pipeline):
+    """PO-1001: $1,500 (+2 %). Goods at $1,500 plus $100 of shipping do not fit."""
+    base = {"line_items": [], "subtotal": 1500.0, "shipping_amount": 100.0, "gst_amount": 80.0, "qst_amount": 159.6,
+            "total": 1839.6}
+    assert "PO_EXCEEDED" in check(pipeline, invoice(**base))[1]

@@ -37,7 +37,7 @@ python -m invoice_agent process data/invoices --extractor gemini --reset
 python -m invoice_agent report                   # costs and statuses
 python -m invoice_agent eval --extractor gemini  # field-by-field accuracy
 
-pytest -q                                        # 122 tests, no network calls (also run on PostgreSQL if TEST_DATABASE_URL is set)
+pytest -q                                        # 214 tests, no network calls (also run on PostgreSQL if TEST_DATABASE_URL is set)
 ```
 
 ### Purchase orders and PostgreSQL
@@ -64,7 +64,26 @@ export DATABASE_URL=postgresql://user:password@localhost:5432/invoices
 | 07_imprimerie_scan | **Scanned** (grayscale, skewed, noisy), $375 without a purchase order, known vendor | ✅ Approved |
 | 08_fournisseur_inconnu | Vendor not in the master file | 🟡 Review |
 
-To regenerate the invoices: `python scripts/generate_invoices.py`. The expected results (`data/expected/*.json`) are the reference set for evaluation.
+### Harder set: `data/varied`
+
+16 more invoices from 9 vendors: BC, SK, MB, AB, NS, NB, ON, QC and New York. Four layouts, seven date styles, a two-page invoice with 48 lines, a phone photo of a receipt, a credit note, and an invoice whose text tells the AI to lower the amounts and to hide it.
+
+**Results** (2026-12-21, `gemini-3.5-flash-lite`, prompt `extract-v1.2`):
+
+| | 8 simple invoices | 16 varied invoices |
+|---|---|---|
+| Fields read correctly | 100 % | 99.3 % |
+| Right decision | 8/8 | 16/16 |
+| **False approvals** | 0 | 0 |
+| Cost per invoice (paid-tier prices) | US$0.0014 | US$0.0017 |
+
+The two wrong fields are the dates of the US invoice: the model read `10/06/2026` as 10 June. The code corrected them, because this vendor writes the month first. These are still synthetic documents: real invoices will be harder.
+
+```bash
+python -m invoice_agent eval --extractor gemini --dataset varied
+```
+
+To regenerate the invoices: `python scripts/generate_invoices.py` and `python scripts/generate_varied_invoices.py`. The expected results (`data/expected/*.json`) are the reference set for evaluation.
 
 ## Design choices
 
@@ -73,7 +92,7 @@ To regenerate the invoices: `python scripts/generate_invoices.py`. The expected 
   - Retries with exponential backoff, only on transient errors (429, 5xx, network). An invalid key (401) fails right away.
   - If the JSON does not match the schema, the validation errors are sent back to the model for another try (limited number of times).
 - **Versioned prompts.** `PROMPT_VERSION` is saved with every transaction and every evaluation, so a regression can be traced to a specific prompt change.
-- **Evaluation and regression checks.** `eval` measures field-by-field accuracy against the reference set. `--save-baseline` freezes a baseline; a drop on any field makes the command fail (exit code 1), so it can run in CI before deploying a new prompt or model.
+- **Evaluation and regression checks.** `eval` measures field-by-field accuracy against the reference set, then runs the full checks and counts **false approvals**. `--save-baseline` freezes a baseline; a drop on any field makes the command fail (exit code 1), so it can run in CI before deploying a new prompt or model.
 - **Cost tracking.** Input and output tokens (including Gemini thinking tokens), cost from an editable price table, and latency. The SQL views `v_cost_by_model` and `v_status_summary` provide the summaries.
 - **Vendor matching.**
   - First by GST number, the most reliable identifier.
@@ -85,6 +104,8 @@ To regenerate the invoices: `python scripts/generate_invoices.py`. The expected 
   - Invoices without an order are accepted from known vendors up to $500 before tax (`NO_PO_LIMIT`). The limit covers the vendor's total over 30 days, so splitting a purchase does not get around it. `po_required` in `vendors.csv` turns this off for a vendor.
 - **One database, two engines.** The same SQLAlchemy code runs on SQLite (default, nothing to install) and PostgreSQL (`DATABASE_URL`). Vendors, purchase orders and processed invoices live in it. Checks and saving share one exclusive transaction, so two processes cannot approve the same invoice or use up the same purchase order; a unique index is the last line of defence.
 - **Purchase order import.** `import` reads CSV files or PDFs. Existing records are never overwritten silently. An order read from a PDF is usable only if its lines add up and its vendor is known; otherwise it waits for `po confirm`.
+- **Dates.** `03/04/2026` is 3 April or 4 March. The model copies the printed text; the code lists the possible readings and uses the other date on the invoice, or the vendor's country, to choose. If two readings remain, a human decides.
+- **Taxes.** Rates are laws, so they sit in a dated table (`taxes.py`): GST, QST, HST by province (Nova Scotia: 14 % since April 2025) and PST for BC, SK and MB. Combinations that no province bills, and US sales tax, go to review.
 - **Explainable decisions.** CRITICAL means rejected, ERROR means review, warnings only means approved. Every issue has a code, a severity, a field and a message an accounts payable clerk can read.
 
 ## LangGraph version (`langgraph_agent/`)
@@ -171,9 +192,10 @@ It is not worth it for one linear LLM call followed by checks, and it does not r
 
 ## Known limitations and next steps
 
-- The test set is small (8 synthetic invoices). The next step is to add real anonymized invoices and hard cases: multi-page invoices, handwritten invoices, credit notes.
+- The test sets are small and synthetic (24 invoices). The next step is to add real anonymized invoices and handwritten ones.
 - No three-way match yet (purchase order ↔ receipt ↔ invoice), and no line-by-line check against the purchase order.
-- Taxes: only GST, QST and HST at 13 % or 15 %. Other provincial and US sales taxes go to review.
+- A partly taxable invoice (some items exempt) goes to review: tax is checked on the whole amount.
+- Credit notes are detected but not processed: they go to review.
 - The model price table is maintained by hand.
 - Documents are processed one at a time. Higher volume would need batching and concurrency.
 - Human review is only a command-line pause/resume (LangGraph `interrupt`), not a real review interface.
@@ -186,6 +208,8 @@ invoice_agent/
   prompts.py      Versioned prompts
   extractors.py   Gemini, Claude, mock + retries / self-repair / costs
   validation.py   Deterministic business rules
+  taxes.py        Canadian tax rates by province and date
+  dates.py        Possible readings of a printed date
   matching.py     Vendors (fuzzy matching) and purchase orders
   storage.py      Database (SQLite or PostgreSQL), exclusive transactions, tracking views
   importing.py    Import of vendors and purchase orders (CSV, PDF)
@@ -195,5 +219,5 @@ invoice_agent/
 data/             Invoices, expected results, vendors, purchase orders
 scripts/          Test invoice generation and live demo
 langgraph_agent/  Same agent as a LangGraph graph (graphe.py) + example script (__main__.py)
-tests/            122 pytest tests (no network)
+tests/            214 pytest tests (no network)
 ```
