@@ -55,9 +55,16 @@ def validate_invoice(inv: Invoice, today: date | None = None) -> list[Issue]:
     issues: list[Issue] = []
 
     # 1. Required fields
-    for f in ("vendor_name", "invoice_number", "invoice_date", "total"):
+    # subtotal is required too: without it, taxes, total and PO amount cannot be checked
+    for f in ("vendor_name", "invoice_number", "invoice_date", "subtotal", "total"):
         if getattr(inv, f) in (None, ""):
             issues.append(Issue("MISSING_FIELD", ERROR, f"Missing required field: {f}", f))
+
+    for f in ("subtotal", "total"):
+        value = getattr(inv, f)
+        if value is not None and value <= 0:
+            issues.append(Issue("NON_POSITIVE_AMOUNT", ERROR,
+                                f"{f} is {fmt(D(value))}: credit note or reading error?", f))
 
     # 2. Dates
     inv_date, due = parse_date(inv.invoice_date), parse_date(inv.due_date)

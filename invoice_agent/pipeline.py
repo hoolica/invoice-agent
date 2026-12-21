@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
 
 from . import config
@@ -18,6 +19,7 @@ from .matching import (
     load_purchase_orders,
     load_vendors,
     match_vendor,
+    normalize_po,
 )
 from .prompts import PROMPT_VERSION
 from .schema import Invoice
@@ -103,7 +105,7 @@ class Pipeline:
         issues = validate_invoice(inv)
         vm = match_vendor(inv, self.vendors)
         issues += check_vendor(inv, vm)
-        issues += check_purchase_order(inv, vm.vendor, self.purchase_orders)
+        issues += check_purchase_order(inv, vm.vendor, self.purchase_orders, self._already_billed(inv, vm.vendor))
 
         # Duplicates (same vendor + invoice number)
         vendor_id = vm.vendor.vendor_id if vm.vendor else None
@@ -113,6 +115,15 @@ class Pipeline:
                                 f"Invoice {inv.invoice_number} already received ({dup['file_name']}, transaction {dup['id']})",
                                 "invoice_number"))
         return issues, vm
+
+    def _already_billed(self, inv: Invoice, vendor: Vendor | None) -> Decimal:
+        """Amount that counts toward the PO, or toward the no-PO limit of the vendor."""
+        po_number = normalize_po(inv.po_number)
+        if po_number:
+            return self.store.approved_on_po(po_number)
+        if vendor:
+            return self.store.approved_without_po(vendor.vendor_id, config.NO_PO_WINDOW_DAYS)
+        return Decimal("0")
 
     @staticmethod
     def invoice_row(inv: Invoice, vendor_id: str | None, status: str, issues: list[dict]) -> dict:

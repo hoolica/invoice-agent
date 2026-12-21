@@ -1,6 +1,6 @@
-vendor_id,name,gst_number,qst_number,province
-V001,Fournitures de bureau Laval inc.,812345678RT0001,1212345678TQ0001,QC
-V002,Plomberie Saint-Hubert inc.,823456789RT0001,1223456789TQ0001,QC
-V003,Imprimerie Rive-Nord ltée,834567890RT0001,1234567890TQ0001,QC
-V004,Northbridge Industrial Supply Ltd.,845678901RT0001,,ON
-V005,Nettoyage Express Montréal inc.,856789012RT0001,1245678901TQ0001,QC
+vendor_id,name,gst_number,qst_number,province,po_required
+V001,Fournitures de bureau Laval inc.,812345678RT0001,1212345678TQ0001,QC,no
+V002,Plomberie Saint-Hubert inc.,823456789RT0001,1223456789TQ0001,QC,no
+V003,Imprimerie Rive-Nord ltée,834567890RT0001,1234567890TQ0001,QC,no
+V004,Northbridge Industrial Supply Ltd.,845678901RT0001,,ON,no
+V005,Nettoyage Express Montréal inc.,856789012RT0001,1245678901TQ0001,QC,no

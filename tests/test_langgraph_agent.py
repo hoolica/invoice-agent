@@ -12,6 +12,7 @@ from langgraph.types import Command  # noqa: E402
 from invoice_agent import config  # noqa: E402
 from invoice_agent.extractors import BaseExtractor, MockExtractor  # noqa: E402
 from invoice_agent.pipeline import Pipeline  # noqa: E402
+from invoice_agent.schema import Invoice  # noqa: E402
 from invoice_agent.storage import Store  # noqa: E402
 from langgraph_agent.graphe import apres_validation, construire_graphe  # noqa: E402
 
@@ -140,3 +141,70 @@ def test_memes_statuts_que_la_version_script(lancer, tmp_path):
         cfg = {"configurable": {"thread_id": sc["file"]}}
         graphe.invoke({"fichier": str(INVOICES / sc["file"])}, cfg)
         assert graphe.get_state(cfg).values["statut"] == sc["expected_status"], sc["file"]
+
+
+# --- Contrôles refaits après une décision humaine ---
+
+FACTURE_02 = str(INVOICES / "02_plomberie_st_hubert.pdf")
+
+
+@pytest.fixture
+def deux_en_attente(tmp_path):
+    """La même facture douteuse arrive deux fois ; les deux exemplaires attendent un humain."""
+    pipeline = Pipeline(extractor=MockExtractor(), store=Store(tmp_path / "t.db"))
+    graphe = construire_graphe(pipeline, InMemorySaver())
+    cfgs = [{"configurable": {"thread_id": t}} for t in "ab"]
+    for cfg in cfgs:
+        graphe.invoke({"fichier": FACTURE_02}, cfg)
+    return graphe, cfgs, pipeline
+
+
+def test_doublon_apparu_pendant_l_attente_est_rejete(deux_en_attente):
+    graphe, (a, b), pipeline = deux_en_attente
+    graphe.invoke(Command(resume="approuver"), a)
+    graphe.invoke(Command(resume="approuver"), b)
+    assert graphe.get_state(a).values["statut"] == "APPROVED"
+    assert graphe.get_state(b).values["statut"] == "REJECTED"
+    lignes = pipeline.store.query("SELECT status, issues_json FROM invoices ORDER BY transaction_id")
+    assert [x["status"] for x in lignes] == ["APPROVED", "REJECTED"]
+    assert "DUPLICATE" in lignes[1]["issues_json"] and "HUMAN_DECISION" in lignes[1]["issues_json"]
+
+
+def test_nouveau_probleme_pendant_l_attente_revient_a_l_humain(lancer):
+    graphe, cfg, store = lancer(MockExtractor(), FACTURE_02)
+    # Pendant l'attente, une autre facture consomme presque tout le bon de commande PO-1002.
+    autre = Pipeline(extractor=MockExtractor(), store=store)
+    facture = Invoice(vendor_name="Plomberie Saint-Hubert inc.", invoice_number="AUTRE", po_number="PO-1002",
+                      subtotal=1900.0)
+    store.save({**autre.new_tx(INVOICES / "02_plomberie_st_hubert.pdf"), "status": "APPROVED"},
+               autre.invoice_row(facture, "V002", "APPROVED", []))
+
+    graphe.invoke(Command(resume="approuver"), cfg)
+    etat = graphe.get_state(cfg)
+    assert etat.next == ("signaler_humain",) and etat.values["statut"] == "NEEDS_REVIEW"
+    assert "PO_EXCEEDED" in {p["code"] for p in etat.tasks[0].interrupts[0].value["problemes"]}
+
+    graphe.invoke(Command(resume="approuver"), cfg)          # l'humain a vu le dépassement et l'accepte
+    assert graphe.get_state(cfg).values["statut"] == "APPROVED"
+
+
+def test_document_sans_donnees_ne_peut_pas_etre_approuve(lancer):
+    graphe, cfg, store = lancer(LLMScripte([JSON_CASSE] * 3))
+    graphe.invoke(Command(resume="approuver"), cfg)
+    etat = graphe.get_state(cfg)
+    assert etat.next == ("signaler_humain",)                 # toujours en pause, avec l'explication
+    assert "aucune donnée" in etat.tasks[0].interrupts[0].value["refus"]
+    assert store.query("SELECT COUNT(*) AS n FROM transactions")[0]["n"] == 0
+
+    graphe.invoke(Command(resume="rejeter"), cfg)
+    assert store.query("SELECT status FROM transactions")[0]["status"] == "REJECTED"
+
+
+def test_decision_inconnue_est_redemandee(lancer):
+    graphe, cfg, _ = lancer(MockExtractor(), FACTURE_02)
+    graphe.invoke(Command(resume="aprouver"), cfg)
+    etat = graphe.get_state(cfg)
+    assert etat.next == ("signaler_humain",)
+    assert "aprouver" in etat.tasks[0].interrupts[0].value["refus"]
+    graphe.invoke(Command(resume="approuver"), cfg)
+    assert graphe.get_state(cfg).values["statut"] == "APPROVED"

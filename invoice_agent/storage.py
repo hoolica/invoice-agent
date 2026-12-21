@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from decimal import Decimal
 from pathlib import Path
 
 from . import config
@@ -80,6 +81,21 @@ class Store:
                ORDER BY t.id LIMIT 1""",
             (vendor_id, invoice_number.strip()),
         ).fetchone()
+
+    def approved_on_po(self, po_number: str) -> Decimal:
+        """Subtotals already approved on a purchase order (po_number trimmed, upper case)."""
+        return self._sum("""SELECT SUM(subtotal) FROM invoices
+                            WHERE status = 'APPROVED' AND UPPER(TRIM(po_number)) = ?""", (po_number,))
+
+    def approved_without_po(self, vendor_id: str, days: int) -> Decimal:
+        """Subtotals approved without a purchase order for a vendor over the last days."""
+        return self._sum("""SELECT SUM(i.subtotal) FROM invoices i JOIN transactions t ON t.id = i.transaction_id
+                            WHERE i.status = 'APPROVED' AND i.vendor_id = ? AND TRIM(COALESCE(i.po_number, '')) = ''
+                              AND t.processed_at >= datetime('now', ?)""", (vendor_id, f"-{days} days"))
+
+    def _sum(self, sql: str, params: tuple) -> Decimal:
+        value = self.conn.execute(sql, params).fetchone()[0]
+        return Decimal(str(value or 0)).quantize(Decimal("0.01"))
 
     def save(self, tx: dict, invoice_row: dict | None) -> int:
         cur = self.conn.execute(
