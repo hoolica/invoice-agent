@@ -1,9 +1,10 @@
-"""Command-line interface: import, po, process, review, memory, eval, annotate, report."""
+"""Command-line interface: import, po, process, web, review, memory, eval, annotate, report."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -201,6 +202,12 @@ def cmd_annotate(args) -> int:
     return 0
 
 
+def cmd_web(args) -> int:
+    from .web.app import serve  # lazy import: only this command needs the web libraries
+
+    return serve(open_store(args.reset), args.extractor, args.host, args.port)
+
+
 def cmd_report(args) -> int:
     store = open_store()
     print("Costs by model and prompt version:")
@@ -248,6 +255,12 @@ def main(argv=None) -> int:
     sm_sub.add_parser("list").add_argument("vendor", nargs="?")
     sm_sub.add_parser("forget").add_argument("id", type=int)
     sm.set_defaults(func=cmd_memory)
+    sw = sub.add_parser("web", help="Review page in the browser")
+    sw.add_argument("--extractor", choices=["gemini", "claude", "mock"])
+    sw.add_argument("--host", default="127.0.0.1", help="Other than this computer: WEB_PASSWORD is required")
+    sw.add_argument("--port", type=int, default=int(os.getenv("PORT", "8000")))
+    sw.add_argument("--reset", action="store_true", help="Erase the local database and start from the demo data")
+    sw.set_defaults(func=cmd_web)
     sp = sub.add_parser("process", help="Process invoice PDFs")
     sp.add_argument("paths", nargs="+")
     sp.add_argument("--extractor", choices=["gemini", "claude", "mock"])

@@ -55,7 +55,7 @@ def _save(pipeline: Pipeline, tx_id: int, inv: Invoice, status: str, issues: lis
     return issues
 
 
-def _parse(field: str, text: str):
+def parse_field(field: str, text: str):
     text = text.strip()
     if field not in AMOUNTS + DATES + TEXTS:
         raise ValueError(f"{field} cannot be corrected (choices: {', '.join(TEXTS + DATES + AMOUNTS)})")
@@ -81,7 +81,7 @@ def correct(pipeline: Pipeline, tx_id: int, changes: dict[str, str], note: str |
     """
     if not changes:
         raise ValueError("nothing to correct")
-    values = {f: _parse(f, v) for f, v in changes.items()}
+    values = {f: parse_field(f, v) for f, v in changes.items()}
     store = pipeline.store
     with store.transaction():
         _, inv, old_issues = _waiting(store, tx_id)
