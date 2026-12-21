@@ -301,7 +301,10 @@ class MockExtractor(BaseExtractor):
         return
 
     def _call(self, pdf_bytes, prompt):
+        here = self._current.parent.parent / "expected" / f"{self._current.stem}.json"  # data/<set>/invoices/x.pdf
         expected = (self.expected_dir or self._kind.expected_dir) / f"{self._current.stem}.json"
+        if self.expected_dir is None and here.exists():
+            expected = here
         if not expected.exists():
             raise ExtractionError(f"No expected result for {self._current.name}")
         return expected.read_text(encoding="utf-8"), 0, 0

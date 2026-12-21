@@ -9,6 +9,8 @@ from decimal import Decimal
 from pathlib import Path
 
 from . import config
+from .dates import MDY
+from .dates import resolve as resolve_dates
 from .extractors import BaseExtractor, ExtractionError
 from .matching import (
     Vendor,
@@ -21,7 +23,7 @@ from .matching import (
 from .prompts import PROMPT_VERSION
 from .schema import Invoice
 from .storage import Store
-from .validation import CRITICAL, ERROR, Issue, validate_invoice
+from .validation import CRITICAL, ERROR, Issue, normalize_invoice, validate_invoice
 
 APPROVED, REVIEW, REJECTED, FAILED = "APPROVED", "NEEDS_REVIEW", "REJECTED", "FAILED"
 
@@ -62,19 +64,13 @@ class Pipeline:
                   latency_ms=ext.latency_ms, api_attempts=ext.api_attempts, schema_repairs=ext.schema_repairs)
         inv = ext.invoice
 
-        # 2. Validation, matching, duplicates, decision and logging. One exclusive transaction: another
-        # process cannot approve a copy, or use up the purchase order, between our check and our save.
-        with self.store.transaction():
-            issues, vm = self.check(inv)
-            vendor_id = vm.vendor.vendor_id if vm.vendor else None
-            status = decide(issues)
-            tx["status"] = status
-            self.store.save(tx, self.invoice_row(inv, vendor_id, status, [i.to_dict() for i in issues]))
+        # 2. Validation, matching, duplicates, decision and logging
+        status, issues, vm = self.decide_and_save(tx, inv)
 
         result = {
             "file": pdf_path.name,
             "status": status,
-            "vendor": {"id": vendor_id, "match_method": vm.method, "match_score": round(vm.score, 1)},
+            "vendor": {"id": vm.vendor.vendor_id if vm.vendor else None, "match_method": vm.method, "match_score": round(vm.score, 1)},
             "issues": [i.to_dict() for i in issues],
             "usage": {"model": ext.model, "prompt_version": PROMPT_VERSION, "input_tokens": ext.input_tokens,
                       "output_tokens": ext.output_tokens, "cost_usd": ext.cost_usd, "latency_ms": ext.latency_ms,
@@ -83,6 +79,16 @@ class Pipeline:
         }
         self._write(pdf_path, result)
         return result
+
+    def decide_and_save(self, tx: dict, inv: Invoice) -> tuple[str, list[Issue], VendorMatch]:
+        """One exclusive transaction: another process cannot approve a copy, or use up the purchase
+        order, between our check and our save."""
+        with self.store.transaction():
+            issues, vm = self.check(inv)
+            tx["status"] = decide(issues)
+            self.store.save(tx, self.invoice_row(inv, vm.vendor.vendor_id if vm.vendor else None, tx["status"],
+                                                 [i.to_dict() for i in issues]))
+        return tx["status"], issues, vm
 
     def new_tx(self, pdf_path: Path) -> dict:
         """Log row for one document, before its outcome is known."""
@@ -97,9 +103,13 @@ class Pipeline:
         }
 
     def check(self, inv: Invoice) -> tuple[list[Issue], VendorMatch]:
-        """Deterministic checks: business rules, vendor and PO matching, duplicates."""
-        issues = validate_invoice(inv)
+        """Deterministic checks: dates, business rules, vendor and PO matching, duplicates.
+
+        Also puts the invoice in standard form (dates, currency, tax numbers)."""
+        normalize_invoice(inv)
         vm = match_vendor(inv, self.store.vendors())
+        habit = MDY if vm.vendor and vm.vendor.country == "US" else None
+        issues = resolve_dates(inv, habit) + validate_invoice(inv)
         issues += check_vendor(inv, vm)
         issues += check_purchase_order(inv, vm.vendor, self.store.purchase_order(normalize_po(inv.po_number) or ""),
                                        self._already_billed(inv, vm.vendor))
@@ -127,7 +137,7 @@ class Pipeline:
         return {
             "vendor_id": vendor_id, "vendor_name": inv.vendor_name, "vendor_gst_number": inv.vendor_gst_number,
             "currency": inv.currency, "invoice_number": inv.invoice_number,
-            "invoice_date": inv.invoice_date, "po_number": inv.po_number, "subtotal": inv.subtotal,
+            "invoice_date": inv.invoice_date, "po_number": inv.po_number, "net_amount": inv.net_amount,
             "total": inv.total, "status": status, "issues": issues, "data": inv.model_dump(),
         }
 

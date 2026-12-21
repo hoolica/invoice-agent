@@ -40,9 +40,6 @@ REQUESTS_PER_MINUTE = float(os.getenv("REQUESTS_PER_MINUTE", "0"))
 MAX_SCHEMA_REPAIRS = int(os.getenv("MAX_SCHEMA_REPAIRS", "1"))
 
 # Business rules
-GST_RATE = Decimal("0.05")      # GST
-QST_RATE = Decimal("0.09975")   # QST
-HST_RATE_ON = Decimal("0.13")   # Ontario HST
 AMOUNT_TOLERANCE = Decimal("0.02")   # rounding, in $
 PO_OVERRUN_TOLERANCE = Decimal("0.02")  # allowed PO overrun
 # Without a PO: approved up to this total before tax, per vendor over a rolling window

@@ -1,0 +1,32 @@
+{
+  "vendor_name": "Foothills Drilling Services Ltd.",
+  "vendor_address": "2200 4 St SW, Calgary, AB T2S 1W4",
+  "vendor_gst_number": "704567890RT0001",
+  "vendor_qst_number": null,
+  "invoice_number": "FD-3390",
+  "invoice_date": "2026-10-26",
+  "invoice_date_text": "2026/10/26",
+  "due_date": null,
+  "due_date_text": null,
+  "po_number": null,
+  "currency": "CAD",
+  "bill_to_name": "Groupe Démo inc.",
+  "line_items": [
+    {
+      "description": "Site survey",
+      "quantity": 1,
+      "unit_price": 4800.0,
+      "amount": 4800.0
+    }
+  ],
+  "subtotal": 4800.0,
+  "discount_amount": null,
+  "shipping_amount": null,
+  "gst_amount": 240.0,
+  "qst_amount": null,
+  "hst_amount": null,
+  "pst_amount": null,
+  "sales_tax_amount": null,
+  "total": 5040.0,
+  "extraction_notes": []
+}

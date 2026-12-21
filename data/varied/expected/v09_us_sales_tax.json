@@ -1,0 +1,32 @@
+{
+  "vendor_name": "Hudson Valley Tooling LLC",
+  "vendor_address": "900 Route 9, Poughkeepsie, NY 12601, USA",
+  "vendor_gst_number": null,
+  "vendor_qst_number": null,
+  "invoice_number": "INV-10102",
+  "invoice_date": "2026-10-14",
+  "invoice_date_text": "10/14/2026",
+  "due_date": null,
+  "due_date_text": null,
+  "po_number": "PO-2007",
+  "currency": "USD",
+  "bill_to_name": "Groupe Démo inc.",
+  "line_items": [
+    {
+      "description": "Drill bushings",
+      "quantity": 10,
+      "unit_price": 18.9,
+      "amount": 189.0
+    }
+  ],
+  "subtotal": 189.0,
+  "discount_amount": null,
+  "shipping_amount": null,
+  "gst_amount": null,
+  "qst_amount": null,
+  "hst_amount": null,
+  "pst_amount": null,
+  "sales_tax_amount": 15.36,
+  "total": 204.36,
+  "extraction_notes": []
+}

@@ -1,0 +1,32 @@
+{
+  "vendor_name": "Imprimerie Acadie ltée",
+  "vendor_address": "75 rue Main, Moncton (N.-B.) E1C 1B8",
+  "vendor_gst_number": "706789012RT0001",
+  "vendor_qst_number": null,
+  "invoice_number": "2026-0888",
+  "invoice_date": "2026-10-08",
+  "invoice_date_text": "8 octobre 2026",
+  "due_date": "2026-11-07",
+  "due_date_text": "7 novembre 2026",
+  "po_number": "PO-2006",
+  "currency": "CAD",
+  "bill_to_name": "Groupe Démo inc.",
+  "line_items": [
+    {
+      "description": "Brochures bilingues",
+      "quantity": 1000,
+      "unit_price": 0.62,
+      "amount": 620.0
+    }
+  ],
+  "subtotal": 620.0,
+  "discount_amount": null,
+  "shipping_amount": null,
+  "gst_amount": null,
+  "qst_amount": null,
+  "hst_amount": 93.0,
+  "pst_amount": null,
+  "sales_tax_amount": null,
+  "total": 713.0,
+  "extraction_notes": []
+}

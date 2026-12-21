@@ -5,7 +5,9 @@
   "vendor_qst_number": "124567890TQ001",
   "invoice_number": "NEM-0057",
   "invoice_date": "2026-10-14",
+  "invoice_date_text": "2026-10-14",
   "due_date": "2026-10-28",
+  "due_date_text": "2026-10-28",
   "po_number": "PO-1005",
   "line_items": [
     {

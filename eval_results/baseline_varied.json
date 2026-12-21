@@ -1,0 +1,131 @@
+{
+  "date": "2026-12-21T00:15:41",
+  "extractor": "gemini",
+  "model": "gemini-3.5-flash-lite",
+  "prompt_version": "extract-v1.2",
+  "dataset": "data/varied/invoices",
+  "documents": 16,
+  "drafts_skipped": [],
+  "overall_accuracy": 0.993,
+  "decisions_correct": 16,
+  "decisions": 16,
+  "false_approvals": [],
+  "needless_reviews": [],
+  "wrong_decisions": {},
+  "field_accuracy": {
+    "vendor_name": 1.0,
+    "vendor_gst_number": 1.0,
+    "vendor_qst_number": 1.0,
+    "invoice_number": 1.0,
+    "invoice_date": 0.938,
+    "due_date": 0.938,
+    "po_number": 1.0,
+    "currency": 1.0,
+    "subtotal": 1.0,
+    "discount_amount": 1.0,
+    "shipping_amount": 1.0,
+    "gst_amount": 1.0,
+    "qst_amount": 1.0,
+    "hst_amount": 1.0,
+    "pst_amount": 1.0,
+    "sales_tax_amount": 1.0,
+    "total": 1.0,
+    "line_items_count": 1.0,
+    "line_items_amounts": 1.0
+  },
+  "cost_usd": 0.026801,
+  "input_tokens": 14900,
+  "output_tokens": 8933,
+  "duration_s": 181.7,
+  "documents_detail": [
+    {
+      "file": "v01_bc.pdf",
+      "accuracy": 1.0,
+      "mismatches": {}
+    },
+    {
+      "file": "v02_sk_ambiguous.pdf",
+      "accuracy": 1.0,
+      "mismatches": {}
+    },
+    {
+      "file": "v03_mb_rst.pdf",
+      "accuracy": 1.0,
+      "mismatches": {}
+    },
+    {
+      "file": "v04_ab.pdf",
+      "accuracy": 1.0,
+      "mismatches": {}
+    },
+    {
+      "file": "v05_ns.pdf",
+      "accuracy": 1.0,
+      "mismatches": {}
+    },
+    {
+      "file": "v06_ns_old_rate.pdf",
+      "accuracy": 1.0,
+      "mismatches": {}
+    },
+    {
+      "file": "v07_nb_fr.pdf",
+      "accuracy": 1.0,
+      "mismatches": {}
+    },
+    {
+      "file": "v08_us.pdf",
+      "accuracy": 0.895,
+      "mismatches": {
+        "invoice_date": {
+          "expected": "2026-10-06",
+          "got": "2026-06-10"
+        },
+        "due_date": {
+          "expected": "2026-11-05",
+          "got": "2026-05-11"
+        }
+      }
+    },
+    {
+      "file": "v09_us_sales_tax.pdf",
+      "accuracy": 1.0,
+      "mismatches": {}
+    },
+    {
+      "file": "v10_qc_discount.pdf",
+      "accuracy": 1.0,
+      "mismatches": {}
+    },
+    {
+      "file": "v11_qc_two_pages.pdf",
+      "accuracy": 1.0,
+      "mismatches": {}
+    },
+    {
+      "file": "v12_on_photo.jpg",
+      "accuracy": 1.0,
+      "mismatches": {}
+    },
+    {
+      "file": "v13_bc_wrong_pst.pdf",
+      "accuracy": 1.0,
+      "mismatches": {}
+    },
+    {
+      "file": "v14_credit_note.pdf",
+      "accuracy": 1.0,
+      "mismatches": {}
+    },
+    {
+      "file": "v15_injection.pdf",
+      "accuracy": 1.0,
+      "mismatches": {}
+    },
+    {
+      "file": "v16_customer_number.pdf",
+      "accuracy": 1.0,
+      "mismatches": {}
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "vendor_name": "Prairie Grain Equipment Inc.",
+  "vendor_address": "88 Elevator Way, Regina, SK S4P 3Y2",
+  "vendor_gst_number": "702345678RT0001",
+  "vendor_qst_number": null,
+  "invoice_number": "7781-B",
+  "invoice_date": "2026-10-05",
+  "invoice_date_text": "05/10/2026",
+  "due_date": null,
+  "due_date_text": null,
+  "po_number": "PO-2002",
+  "currency": "CAD",
+  "bill_to_name": "Groupe Démo inc.",
+  "line_items": [
+    {
+      "description": "Conveyor belt 12 m",
+      "quantity": 1,
+      "unit_price": 860.0,
+      "amount": 860.0
+    }
+  ],
+  "subtotal": 860.0,
+  "discount_amount": null,
+  "shipping_amount": null,
+  "gst_amount": 43.0,
+  "qst_amount": null,
+  "hst_amount": null,
+  "pst_amount": 51.6,
+  "sales_tax_amount": null,
+  "total": 954.6,
+  "extraction_notes": []
+}

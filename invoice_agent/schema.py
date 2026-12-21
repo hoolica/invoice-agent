@@ -41,21 +41,51 @@ class Invoice(Extracted):
         None, description="Vendor QST number (e.g. 1234567890TQ0001), no spaces"
     )
     invoice_number: Optional[str] = Field(None, description="Invoice number")
-    invoice_date: Optional[str] = Field(None, description="Invoice date, YYYY-MM-DD")
-    due_date: Optional[str] = Field(None, description="Due date, YYYY-MM-DD; null if missing")
+    invoice_date: Optional[str] = Field(None, description="Invoice date, YYYY-MM-DD, your best reading")
+    invoice_date_text: Optional[str] = Field(
+        None, description="Invoice date exactly as printed, e.g. 03/04/2026 or 5 oct. 2026"
+    )
+    due_date: Optional[str] = Field(None, description="Due date, YYYY-MM-DD; null if no date is printed")
+    due_date_text: Optional[str] = Field(None, description="Due date exactly as printed; null if no date is printed")
     po_number: Optional[str] = Field(None, description="Purchase order (PO) number; null if missing")
     currency: str = Field("CAD", description="ISO 4217 currency code")
     bill_to_name: Optional[str] = Field(None, description="Name of the customer being billed")
     line_items: list[LineItem] = Field(default_factory=list, description="Invoice line items")
-    subtotal: Optional[float] = Field(None, description="Subtotal before tax")
+    subtotal: Optional[float] = Field(None, description="Subtotal before tax, as printed")
+    discount_amount: Optional[float] = Field(
+        None, description="Discount on the whole invoice, positive number; null if missing"
+    )
+    shipping_amount: Optional[float] = Field(None, description="Shipping, delivery or handling fee; null if missing")
     gst_amount: Optional[float] = Field(None, description="GST (TPS) amount; null if missing")
     qst_amount: Optional[float] = Field(None, description="QST (TVQ) amount; null if missing")
     hst_amount: Optional[float] = Field(None, description="HST (TVH) amount; null if missing")
+    pst_amount: Optional[float] = Field(
+        None, description="Provincial sales tax of BC, Saskatchewan or Manitoba (PST, RST, TVP); null if missing"
+    )
+    sales_tax_amount: Optional[float] = Field(
+        None, description="United States sales tax, state and local; null if missing"
+    )
     total: Optional[float] = Field(None, description="Total due, taxes included")
     extraction_notes: list[str] = Field(
         default_factory=list,
         description="Reading problems (unreadable text, ambiguous field). Empty if none.",
     )
+
+    @property
+    def net_amount(self) -> float | None:
+        """Amount before tax, discount and shipping included. Depending on the vendor, the printed
+        subtotal already contains them or not: the lines tell which."""
+        if self.subtotal is None:
+            return None
+        discount, shipping = self.discount_amount or 0, self.shipping_amount or 0
+        lines = sum(li.amount for li in self.line_items)
+        for with_discount, with_shipping in ((0, 0), (1, 0), (0, 1), (1, 1)):
+            if self.line_items and abs(lines - with_discount * discount + with_shipping * shipping
+                                       - self.subtotal) < 0.025:
+                break
+        else:
+            with_discount = with_shipping = 0
+        return round(self.subtotal - (not with_discount) * discount + (not with_shipping) * shipping, 2)
 
 
 class PurchaseOrderDoc(Extracted):

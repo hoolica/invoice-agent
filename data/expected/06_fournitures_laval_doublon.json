@@ -5,7 +5,9 @@
   "vendor_qst_number": "1212345678TQ0001",
   "invoice_number": "FBL-2026-0412",
   "invoice_date": "2026-10-05",
+  "invoice_date_text": "2026-10-05",
   "due_date": "2026-11-04",
+  "due_date_text": "2026-11-04",
   "po_number": "PO-1001",
   "line_items": [
     {

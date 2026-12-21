@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from . import config
-from .evaluate import BASELINE, DRAFT_KEY, DRAFT_TEXT, find_regressions, run_eval, save_report
+from .evaluate import DATASETS, DRAFT_KEY, DRAFT_TEXT, find_regressions, run_eval, save_report
 from .extractors import get_extractor
 from .importing import import_path
 from .pipeline import Pipeline
@@ -90,16 +90,22 @@ def cmd_eval(args) -> int:
     print(f"Evaluation: {extractor.name} ({extractor.model}), prompt {PROMPT_VERSION}\n")
     custom = bool(args.invoices or args.expected)
     if custom and args.save_baseline:
-        print("--save-baseline only works on the default reference set.")
+        print("--save-baseline only works on the reference sets.")
         return 2
-    report = run_eval(extractor, Path(args.invoices) if args.invoices else None,
-                      Path(args.expected) if args.expected else None)
+    folder, baseline = DATASETS[args.dataset]
+    report = run_eval(extractor, Path(args.invoices) if args.invoices else folder / "invoices",
+                      Path(args.expected) if args.expected else folder / "expected")
     if report.get("drafts_skipped"):
         print(f"  (skipped, unverified drafts: {', '.join(report['drafts_skipped'])})\n")
     for f, acc in report["field_accuracy"].items():
         bar = "█" * int(acc * 20)
         print(f"  {f:<20} {acc:>6.0%}  {bar}")
     print(f"\n  Overall accuracy: {report['overall_accuracy']:.1%} on {report['documents']} documents")
+    if "decisions" in report:
+        print(f"  Decisions: {report['decisions_correct']}/{report['decisions']} correct, "
+              f"{len(report['false_approvals'])} false approval(s), {len(report['needless_reviews'])} needless review(s)")
+        for f, w in report["wrong_decisions"].items():
+            print(f"  ✗ {f}: expected {w['expected']}, got {w['got']} {w['issues']}")
     print(f"  Cost: US${report['cost_usd']:.5f} — {report['input_tokens']}+{report['output_tokens']} tokens — "
           f"{report['duration_s']} s")
     for d in report["documents_detail"]:
@@ -108,13 +114,13 @@ def cmd_eval(args) -> int:
         for field, mm in d.get("mismatches", {}).items():
             print(f"  ≠ {d['file']} · {field}: expected {mm['expected']!r}, got {mm['got']!r}")
 
-    path = save_report(report, as_baseline=args.save_baseline)
+    path = save_report(report, baseline if args.save_baseline else None)
     print(f"\nReport: {path}")
     if args.save_baseline:
         print("Saved as the new baseline.")
         return 0
-    if BASELINE.exists() and not custom:
-        regs = find_regressions(report, json.loads(BASELINE.read_text(encoding="utf-8")))
+    if baseline.exists() and not custom:
+        regs = find_regressions(report, json.loads(baseline.read_text(encoding="utf-8")))
         if regs:
             print("\n⚠️  REGRESSIONS against the baseline:")
             for r in regs:
@@ -184,6 +190,7 @@ def main(argv=None) -> int:
     sp.set_defaults(func=cmd_process)
     se = sub.add_parser("eval", help="Evaluate extraction against the reference set")
     se.add_argument("--extractor", choices=["gemini", "claude", "mock"])
+    se.add_argument("--dataset", choices=list(DATASETS), default="clean", help="clean: 8 invoices; varied: 16 harder")
     se.add_argument("--save-baseline", action="store_true")
     se.add_argument("--invoices", help="Folder of PDFs to evaluate (default: data/invoices)")
     se.add_argument("--expected", help="Folder of verified JSON files (default: data/expected)")

@@ -5,7 +5,9 @@
   "vendor_qst_number": null,
   "invoice_number": "NB-104552",
   "invoice_date": "2026-10-12",
+  "invoice_date_text": "2026-10-12",
   "due_date": "2026-11-11",
+  "due_date_text": "2026-11-11",
   "po_number": "PO-1004",
   "line_items": [
     {

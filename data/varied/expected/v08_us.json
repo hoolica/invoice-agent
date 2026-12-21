@@ -1,0 +1,32 @@
+{
+  "vendor_name": "Hudson Valley Tooling LLC",
+  "vendor_address": "900 Route 9, Poughkeepsie, NY 12601, USA",
+  "vendor_gst_number": null,
+  "vendor_qst_number": null,
+  "invoice_number": "INV-10077",
+  "invoice_date": "2026-10-06",
+  "invoice_date_text": "10/06/2026",
+  "due_date": "2026-11-05",
+  "due_date_text": "11/05/2026",
+  "po_number": "PO-2007",
+  "currency": "USD",
+  "bill_to_name": "Groupe Démo inc.",
+  "line_items": [
+    {
+      "description": "Carbide end mill set",
+      "quantity": 5,
+      "unit_price": 212.4,
+      "amount": 1062.0
+    }
+  ],
+  "subtotal": 1062.0,
+  "discount_amount": null,
+  "shipping_amount": null,
+  "gst_amount": null,
+  "qst_amount": null,
+  "hst_amount": null,
+  "pst_amount": null,
+  "sales_tax_amount": null,
+  "total": 1062.0,
+  "extraction_notes": []
+}

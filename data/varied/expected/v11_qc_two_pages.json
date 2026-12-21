@@ -1,0 +1,314 @@
+{
+  "vendor_name": "Quincaillerie Boréale inc.",
+  "vendor_address": "33 rue Racine, Saguenay (Québec) G7H 1S1",
+  "vendor_gst_number": "708901234RT0001",
+  "vendor_qst_number": "1208901234TQ0001",
+  "invoice_number": "QB-4478",
+  "invoice_date": "2026-10-19",
+  "invoice_date_text": "2026-10-19",
+  "due_date": "2026-11-18",
+  "due_date_text": "2026-11-18",
+  "po_number": "PO-2009",
+  "currency": "CAD",
+  "bill_to_name": "Groupe Démo inc.",
+  "line_items": [
+    {
+      "description": "Boulon inox M4 x 20, sac",
+      "quantity": 2,
+      "unit_price": 3.15,
+      "amount": 6.3
+    },
+    {
+      "description": "Boulon inox M5 x 21, sac",
+      "quantity": 3,
+      "unit_price": 3.52,
+      "amount": 10.56
+    },
+    {
+      "description": "Boulon inox M6 x 22, sac",
+      "quantity": 4,
+      "unit_price": 3.89,
+      "amount": 15.56
+    },
+    {
+      "description": "Boulon inox M7 x 23, sac",
+      "quantity": 5,
+      "unit_price": 4.26,
+      "amount": 21.3
+    },
+    {
+      "description": "Boulon inox M8 x 24, sac",
+      "quantity": 6,
+      "unit_price": 4.63,
+      "amount": 27.78
+    },
+    {
+      "description": "Boulon inox M9 x 25, sac",
+      "quantity": 2,
+      "unit_price": 5.0,
+      "amount": 10.0
+    },
+    {
+      "description": "Boulon inox M10 x 26, sac",
+      "quantity": 3,
+      "unit_price": 5.37,
+      "amount": 16.11
+    },
+    {
+      "description": "Boulon inox M11 x 27, sac",
+      "quantity": 4,
+      "unit_price": 5.74,
+      "amount": 22.96
+    },
+    {
+      "description": "Boulon inox M12 x 28, sac",
+      "quantity": 5,
+      "unit_price": 6.11,
+      "amount": 30.55
+    },
+    {
+      "description": "Boulon inox M4 x 29, sac",
+      "quantity": 6,
+      "unit_price": 6.48,
+      "amount": 38.88
+    },
+    {
+      "description": "Boulon inox M5 x 30, sac",
+      "quantity": 2,
+      "unit_price": 6.85,
+      "amount": 13.7
+    },
+    {
+      "description": "Boulon inox M6 x 31, sac",
+      "quantity": 3,
+      "unit_price": 7.22,
+      "amount": 21.66
+    },
+    {
+      "description": "Boulon inox M7 x 32, sac",
+      "quantity": 4,
+      "unit_price": 7.59,
+      "amount": 30.36
+    },
+    {
+      "description": "Boulon inox M8 x 33, sac",
+      "quantity": 5,
+      "unit_price": 7.96,
+      "amount": 39.8
+    },
+    {
+      "description": "Boulon inox M9 x 34, sac",
+      "quantity": 6,
+      "unit_price": 8.33,
+      "amount": 49.98
+    },
+    {
+      "description": "Boulon inox M10 x 35, sac",
+      "quantity": 2,
+      "unit_price": 8.7,
+      "amount": 17.4
+    },
+    {
+      "description": "Boulon inox M11 x 36, sac",
+      "quantity": 3,
+      "unit_price": 9.07,
+      "amount": 27.21
+    },
+    {
+      "description": "Boulon inox M12 x 37, sac",
+      "quantity": 4,
+      "unit_price": 9.44,
+      "amount": 37.76
+    },
+    {
+      "description": "Boulon inox M4 x 38, sac",
+      "quantity": 5,
+      "unit_price": 9.81,
+      "amount": 49.05
+    },
+    {
+      "description": "Boulon inox M5 x 39, sac",
+      "quantity": 6,
+      "unit_price": 10.18,
+      "amount": 61.08
+    },
+    {
+      "description": "Boulon inox M6 x 40, sac",
+      "quantity": 2,
+      "unit_price": 10.55,
+      "amount": 21.1
+    },
+    {
+      "description": "Boulon inox M7 x 41, sac",
+      "quantity": 3,
+      "unit_price": 10.92,
+      "amount": 32.76
+    },
+    {
+      "description": "Boulon inox M8 x 42, sac",
+      "quantity": 4,
+      "unit_price": 11.29,
+      "amount": 45.16
+    },
+    {
+      "description": "Boulon inox M9 x 43, sac",
+      "quantity": 5,
+      "unit_price": 11.66,
+      "amount": 58.3
+    },
+    {
+      "description": "Boulon inox M10 x 44, sac",
+      "quantity": 6,
+      "unit_price": 12.03,
+      "amount": 72.18
+    },
+    {
+      "description": "Boulon inox M11 x 45, sac",
+      "quantity": 2,
+      "unit_price": 12.4,
+      "amount": 24.8
+    },
+    {
+      "description": "Boulon inox M12 x 46, sac",
+      "quantity": 3,
+      "unit_price": 12.77,
+      "amount": 38.31
+    },
+    {
+      "description": "Boulon inox M4 x 47, sac",
+      "quantity": 4,
+      "unit_price": 13.14,
+      "amount": 52.56
+    },
+    {
+      "description": "Boulon inox M5 x 48, sac",
+      "quantity": 5,
+      "unit_price": 13.51,
+      "amount": 67.55
+    },
+    {
+      "description": "Boulon inox M6 x 49, sac",
+      "quantity": 6,
+      "unit_price": 13.88,
+      "amount": 83.28
+    },
+    {
+      "description": "Boulon inox M7 x 50, sac",
+      "quantity": 2,
+      "unit_price": 14.25,
+      "amount": 28.5
+    },
+    {
+      "description": "Boulon inox M8 x 51, sac",
+      "quantity": 3,
+      "unit_price": 14.62,
+      "amount": 43.86
+    },
+    {
+      "description": "Boulon inox M9 x 52, sac",
+      "quantity": 4,
+      "unit_price": 14.99,
+      "amount": 59.96
+    },
+    {
+      "description": "Boulon inox M10 x 53, sac",
+      "quantity": 5,
+      "unit_price": 15.36,
+      "amount": 76.8
+    },
+    {
+      "description": "Boulon inox M11 x 54, sac",
+      "quantity": 6,
+      "unit_price": 15.73,
+      "amount": 94.38
+    },
+    {
+      "description": "Boulon inox M12 x 55, sac",
+      "quantity": 2,
+      "unit_price": 16.1,
+      "amount": 32.2
+    },
+    {
+      "description": "Boulon inox M4 x 56, sac",
+      "quantity": 3,
+      "unit_price": 16.47,
+      "amount": 49.41
+    },
+    {
+      "description": "Boulon inox M5 x 57, sac",
+      "quantity": 4,
+      "unit_price": 16.84,
+      "amount": 67.36
+    },
+    {
+      "description": "Boulon inox M6 x 58, sac",
+      "quantity": 5,
+      "unit_price": 17.21,
+      "amount": 86.05
+    },
+    {
+      "description": "Boulon inox M7 x 59, sac",
+      "quantity": 6,
+      "unit_price": 17.58,
+      "amount": 105.48
+    },
+    {
+      "description": "Boulon inox M8 x 60, sac",
+      "quantity": 2,
+      "unit_price": 17.95,
+      "amount": 35.9
+    },
+    {
+      "description": "Boulon inox M9 x 61, sac",
+      "quantity": 3,
+      "unit_price": 18.32,
+      "amount": 54.96
+    },
+    {
+      "description": "Boulon inox M10 x 62, sac",
+      "quantity": 4,
+      "unit_price": 18.69,
+      "amount": 74.76
+    },
+    {
+      "description": "Boulon inox M11 x 63, sac",
+      "quantity": 5,
+      "unit_price": 19.06,
+      "amount": 95.3
+    },
+    {
+      "description": "Boulon inox M12 x 64, sac",
+      "quantity": 6,
+      "unit_price": 19.43,
+      "amount": 116.58
+    },
+    {
+      "description": "Boulon inox M4 x 65, sac",
+      "quantity": 2,
+      "unit_price": 19.8,
+      "amount": 39.6
+    },
+    {
+      "description": "Boulon inox M5 x 66, sac",
+      "quantity": 3,
+      "unit_price": 20.17,
+      "amount": 60.51
+    },
+    {
+      "description": "Boulon inox M6 x 67, sac",
+      "quantity": 4,
+      "unit_price": 20.54,
+      "amount": 82.16
+    }
+  ],
+  "subtotal": 2247.77,
+  "discount_amount": null,
+  "shipping_amount": null,
+  "gst_amount": 112.39,
+  "qst_amount": 224.22,
+  "hst_amount": null,
+  "pst_amount": null,
+  "sales_tax_amount": null,
+  "total": 2584.38,
+  "extraction_notes": []
+}

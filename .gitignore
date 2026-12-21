@@ -6,6 +6,7 @@ __pycache__/
 output/
 eval_results/*
 !eval_results/baseline.json
+!eval_results/baseline_varied.json
 # Real invoices: personal data, never published
 data/real/
 data/real_expected/

@@ -35,6 +35,7 @@ vendors_t = sa.Table(
     sa.Column("gst_number", sa.Text),
     sa.Column("qst_number", sa.Text),
     sa.Column("province", sa.Text),
+    sa.Column("country", sa.Text, nullable=False, server_default="CA"),
     sa.Column("po_required", sa.Text, nullable=False, server_default="no"),
 )
 purchase_orders_t = sa.Table(
@@ -73,7 +74,7 @@ invoices_t = sa.Table(
     sa.Column("vendor_name", sa.Text), sa.Column("invoice_number", sa.Text), sa.Column("invoice_date", sa.Text),
     sa.Column("po_number", sa.Text),    # trimmed, upper case
     sa.Column("currency", sa.Text),
-    sa.Column("subtotal", MONEY), sa.Column("total", MONEY),
+    sa.Column("net_amount", MONEY), sa.Column("total", MONEY),
     sa.Column("status", sa.Text, nullable=False),
     sa.Column("issues_json", sa.Text, nullable=False),
     sa.Column("data_json", sa.Text, nullable=False),
@@ -255,14 +256,14 @@ class Store:
         return rows[0] if rows else None
 
     def approved_on_po(self, po_number: str) -> Decimal:
-        """Subtotals already approved on a purchase order."""
-        return cents(self.query("""SELECT SUM(subtotal) AS s FROM invoices
+        """Amounts before tax already approved on a purchase order."""
+        return cents(self.query("""SELECT SUM(net_amount) AS s FROM invoices
                                    WHERE status = 'APPROVED' AND po_number = :po""", po=po_number)[0]["s"])
 
     def approved_without_po(self, vendor_id: str, days: int) -> Decimal:
-        """Subtotals approved without a purchase order for a vendor over the last days."""
+        """Amounts before tax approved without a purchase order for a vendor over the last days."""
         i, t = invoices_t.c, transactions_t.c
-        stmt = (sa.select(sa.func.sum(i.subtotal).label("s")).join_from(invoices_t, transactions_t)
+        stmt = (sa.select(sa.func.sum(i.net_amount).label("s")).join_from(invoices_t, transactions_t)
                 .where(i.status == "APPROVED", i.vendor_id == vendor_id, i.po_number.is_(None),
                        t.processed_at >= now_utc() - timedelta(days=days)))
         return cents(self._rows(stmt)[0]["s"])

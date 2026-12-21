@@ -1,0 +1,32 @@
+{
+  "vendor_name": "Red River Packaging Co.",
+  "vendor_address": "1500 Portage Ave, Winnipeg, MB R3G 0W4",
+  "vendor_gst_number": "703456789RT0001",
+  "vendor_qst_number": null,
+  "invoice_number": "0099812",
+  "invoice_date": "2026-10-27",
+  "invoice_date_text": "2026-10-27",
+  "due_date": null,
+  "due_date_text": null,
+  "po_number": "PO-2003",
+  "currency": "CAD",
+  "bill_to_name": "Groupe Démo inc.",
+  "line_items": [
+    {
+      "description": "Stretch film, case",
+      "quantity": 6,
+      "unit_price": 58.4,
+      "amount": 350.4
+    }
+  ],
+  "subtotal": 350.4,
+  "discount_amount": null,
+  "shipping_amount": null,
+  "gst_amount": 17.52,
+  "qst_amount": null,
+  "hst_amount": null,
+  "pst_amount": 24.53,
+  "sales_tax_amount": null,
+  "total": 392.45,
+  "extraction_notes": []
+}
