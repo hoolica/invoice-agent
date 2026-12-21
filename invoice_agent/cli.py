@@ -1,4 +1,4 @@
-"""Command-line interface: import, po, process, eval, annotate, report."""
+"""Command-line interface: import, po, process, review, memory, eval, annotate, report."""
 
 from __future__ import annotations
 
@@ -7,9 +7,9 @@ import json
 import sys
 from pathlib import Path
 
-from . import config
+from . import config, review
 from .evaluate import DATASETS, DRAFT_KEY, DRAFT_TEXT, find_regressions, run_eval, save_report
-from .extractors import PURCHASE_ORDER, RECEIPT, get_extractor
+from .extractors import PURCHASE_ORDER, RECEIPT, BaseExtractor, get_extractor
 from .importing import import_path
 from .pipeline import Pipeline
 from .prompts import PROMPT_VERSION
@@ -55,6 +55,50 @@ def cmd_po(args) -> int:
     return 0
 
 
+def print_issues(issues) -> None:
+    for i in issues:
+        print(f"     ↳ [{i['severity']}] {i['code']} — {i['message']}")
+
+
+def cmd_review(args) -> int:
+    store = open_store()
+    if args.action == "list":
+        for r in review.pending(store):
+            print(f"#{r['id']} {r['file_name']} · {r['vendor_name']} · {r['invoice_number']} · {r['total']} {r['currency']}")
+            print_issues(json.loads(r["issues_json"]))
+        return 0
+    pipeline = Pipeline(BaseExtractor(), store)  # a review never calls a model
+    if args.action == "correct":
+        pairs = [c.partition("=") for c in args.changes]
+        if any(not sep for _, sep, _ in pairs):
+            raise ValueError("write corrections as field=value")
+        r = review.correct(pipeline, args.id, {k.strip(): v for k, _, v in pairs}, args.note, not args.no_learn)
+    elif args.action == "add-vendor":
+        r = review.add_vendor(pipeline, args.id, args.vendor_id, args.province, args.country)
+    else:
+        r = {"approve": review.approve, "reject": review.reject, "recheck": review.recheck}[args.action](pipeline, args.id)
+    print(f"{ICONS[r.status]} {r.status} #{args.id}")
+    print_issues(r.issues)
+    if args.action == "approve" and r.status == "NEEDS_REVIEW":
+        print("\nNew problems since your last look. Approve again to accept them.")
+    if r.learned:
+        print(f"\nRemembered for this vendor: {', '.join(r.learned)}")
+    return 0
+
+
+def cmd_memory(args) -> int:
+    store = open_store()
+    if args.action == "forget":
+        review.forget(store, args.id)
+        print("Forgotten.")
+        return 0
+    for c in store.memory(args.vendor):
+        print(f"#{c['id']} {c['vendor_id']} · {c['field']}: read {c['read_value']!r}, correct {c['correct_value']!r}"
+              + (f", printed {c['printed_text']!r}" if c["printed_text"] else "")
+              + (f" · {c['note']}" if c["note"] else "") + f" · by {c['author']}, {c['created_at']:%Y-%m-%d}")
+    return 0
+
+
 def cmd_process(args) -> int:
     files: list[Path] = []
     for p in map(Path, args.paths):
@@ -77,8 +121,7 @@ def cmd_process(args) -> int:
         print(f"{ICONS[r['status']]} {r['status']:<12} {f.name}  ({meta})")
         if r.get("error"):
             print(f"     ↳ {r['error']}")
-        for i in r["issues"]:
-            print(f"     ↳ [{i['severity']}] {i['code']} — {i['message']}")
+        print_issues(r["issues"])
         if r.get("fatal"):
             print("\n⛔ Batch stopped: the remaining invoices would fail for the same reason.")
             break
@@ -185,6 +228,26 @@ def main(argv=None) -> int:
     sc.add_argument("po_number")
     sc.add_argument("--vendor", help="vendor_id, if it was not recognized")
     so.set_defaults(func=cmd_po)
+    sv = sub.add_parser("review", help="Correct, approve or reject the invoices that wait")
+    sv_sub = sv.add_subparsers(dest="action", required=True)
+    sv_sub.add_parser("list")
+    for name in ("approve", "reject", "recheck", "correct", "add-vendor"):
+        a = sv_sub.add_parser(name)
+        a.add_argument("id", type=int)
+        if name == "correct":
+            a.add_argument("changes", nargs="+", metavar="field=value")
+            a.add_argument("--note", help="Where to find the right value, for the next readings")
+            a.add_argument("--no-learn", action="store_true", help="The document itself is wrong, not its reading")
+        if name == "add-vendor":
+            a.add_argument("vendor_id")
+            a.add_argument("--province")
+            a.add_argument("--country")
+    sv.set_defaults(func=cmd_review)
+    sm = sub.add_parser("memory", help="What was learned about each vendor")
+    sm_sub = sm.add_subparsers(dest="action", required=True)
+    sm_sub.add_parser("list").add_argument("vendor", nargs="?")
+    sm_sub.add_parser("forget").add_argument("id", type=int)
+    sm.set_defaults(func=cmd_memory)
     sp = sub.add_parser("process", help="Process invoice PDFs")
     sp.add_argument("paths", nargs="+")
     sp.add_argument("--extractor", choices=["gemini", "claude", "mock"])

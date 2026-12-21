@@ -1,14 +1,14 @@
 {
-  "date": "2026-12-21T00:15:41",
+  "date": "2026-12-21T01:34:51",
   "extractor": "gemini",
   "model": "gemini-3.5-flash-lite",
   "prompt_version": "extract-v1.2",
   "dataset": "data/varied/invoices",
-  "documents": 16,
+  "documents": 20,
   "drafts_skipped": [],
-  "overall_accuracy": 0.993,
-  "decisions_correct": 16,
-  "decisions": 16,
+  "overall_accuracy": 0.995,
+  "decisions_correct": 20,
+  "decisions": 20,
   "false_approvals": [],
   "needless_reviews": [],
   "wrong_decisions": {},
@@ -17,8 +17,8 @@
     "vendor_gst_number": 1.0,
     "vendor_qst_number": 1.0,
     "invoice_number": 1.0,
-    "invoice_date": 0.938,
-    "due_date": 0.938,
+    "invoice_date": 0.95,
+    "due_date": 0.95,
     "po_number": 1.0,
     "currency": 1.0,
     "subtotal": 1.0,
@@ -33,10 +33,10 @@
     "line_items_count": 1.0,
     "line_items_amounts": 1.0
   },
-  "cost_usd": 0.026801,
-  "input_tokens": 14900,
-  "output_tokens": 8933,
-  "duration_s": 181.7,
+  "cost_usd": 0.031556,
+  "input_tokens": 18352,
+  "output_tokens": 10421,
+  "duration_s": 266.1,
   "documents_detail": [
     {
       "file": "v01_bc.pdf",
@@ -124,6 +124,26 @@
     },
     {
       "file": "v16_customer_number.pdf",
+      "accuracy": 1.0,
+      "mismatches": {}
+    },
+    {
+      "file": "v17_partial_delivery.pdf",
+      "accuracy": 1.0,
+      "mismatches": {}
+    },
+    {
+      "file": "v18_not_received.pdf",
+      "accuracy": 1.0,
+      "mismatches": {}
+    },
+    {
+      "file": "v19_price_above_po.pdf",
+      "accuracy": 1.0,
+      "mismatches": {}
+    },
+    {
+      "file": "v20_not_ordered.pdf",
       "accuracy": 1.0,
       "mismatches": {}
     }

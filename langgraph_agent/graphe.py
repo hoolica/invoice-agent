@@ -19,9 +19,9 @@ from langgraph.types import interrupt
 from pydantic import ValidationError
 
 from invoice_agent.extractors import ExtractionError, estimate_cost
-from invoice_agent.pipeline import APPROVED, FAILED, REJECTED, REVIEW, Pipeline, decide
+from invoice_agent.pipeline import APPROVED, FAILED, READ_AGAIN, REJECTED, REVIEW, Pipeline, blocking, decide
 from invoice_agent.schema import Invoice
-from invoice_agent.validation import CRITICAL, WARNING
+from invoice_agent.validation import CRITICAL
 
 MAX_REPARATIONS = 2  # au-delà, un humain regarde : on borne le coût et on évite les boucles infinies
 
@@ -32,6 +32,8 @@ class EtatFacture(TypedDict, total=False):
     reponse_brute: object             # sortie du LLM (str JSON pour Gemini, dict pour Claude)
     facture: Optional[dict]           # Invoice validée par Pydantic (dict : sérialisable par le checkpointer)
     erreurs_schema: Optional[str]     # erreurs Pydantic/JSON → ce que le nœud reparer renvoie au LLM
+    indices: str                      # mémoire du fournisseur, si la lecture semble fausse
+    relu: bool                        # deuxième lecture déjà faite
     problemes: list[dict]             # résultats des règles métier (Issue.to_dict())
     fournisseur_id: Optional[str]
     tentatives: int                   # nombre de réparations déjà faites
@@ -48,9 +50,11 @@ def apres_llm(etat: EtatFacture) -> Literal["valider", "enregistrer"]:
     return "enregistrer" if etat.get("erreur") else "valider"  # échec API → on journalise FAILED
 
 
-def apres_validation(etat: EtatFacture) -> Literal["reparer", "signaler_humain", "enregistrer"]:
+def apres_validation(etat: EtatFacture) -> Literal["reparer", "relire", "signaler_humain", "enregistrer"]:
     if etat.get("erreurs_schema"):  # le LLM a mal FORMATÉ : une relecture peut corriger
         return "reparer" if etat.get("tentatives", 0) < MAX_REPARATIONS else "signaler_humain"
+    if etat.get("indices") and not etat.get("relu"):  # erreur déjà corrigée par un humain pour ce fournisseur
+        return "relire"
     if etat["statut"] == REVIEW:    # la FACTURE est douteuse : le LLM ne doit pas la « corriger »
         return "signaler_humain"
     return "enregistrer"            # APPROVED, ou REJECTED certain (doublon) : pas besoin d'humain
@@ -58,10 +62,6 @@ def apres_validation(etat: EtatFacture) -> Literal["reparer", "signaler_humain",
 
 def apres_enregistrement(etat: EtatFacture) -> Literal["signaler_humain", "__end__"]:
     return "signaler_humain" if etat["statut"] == REVIEW else END  # rien n'a été enregistré : l'humain revoit
-
-
-def bloquants(problemes: list[dict]) -> list[dict]:
-    return [p for p in problemes if p["severity"] != WARNING]
 
 
 def construire_graphe(pipeline: Pipeline, checkpointer=None):
@@ -87,14 +87,26 @@ def construire_graphe(pipeline: Pipeline, checkpointer=None):
         # Même prompt de réparation que la version script : on renvoie les erreurs Pydantic au LLM.
         return {**appeler_llm(etat, etat["erreurs_schema"]), "tentatives": etat.get("tentatives", 0) + 1}
 
+    def relire(etat: EtatFacture) -> dict:
+        # Une seule relecture, guidée par les corrections humaines. En cas d'échec on garde la première
+        # lecture : le contrôle LOOKS_MISREAD l'enverra à un humain.
+        try:
+            brut, t_in, t_out, essais, ms = ext.call_raw(Path(etat["fichier"]), hints=etat["indices"])
+        except ExtractionError:
+            return {"relu": True}
+        return {"relu": True, "reponse_brute": brut,
+                "appels_llm": [{"entree": t_in, "sortie": t_out, "ms": ms, "essais": essais}]}
+
     def valider(etat: EtatFacture) -> dict:
         brut = etat["reponse_brute"]
         try:
             facture = Invoice.model_validate(json.loads(brut) if isinstance(brut, str) else brut)
         except (json.JSONDecodeError, ValidationError) as exc:
             return {"erreurs_schema": str(exc)[:2000], "facture": None, "statut": FAILED}
+        indices = "" if etat.get("relu") else pipeline.hints_for(facture)
         problemes, appariement = pipeline.check(facture)  # règles métier + fournisseur + BC + doublons
-        return {"erreurs_schema": None, "facture": facture.model_dump(),
+        problemes += [READ_AGAIN] if etat.get("relu") else []
+        return {"erreurs_schema": None, "indices": indices, "facture": facture.model_dump(),
                 "problemes": [p.to_dict() for p in problemes], "statut": decide(problemes),
                 "fournisseur_id": appariement.vendor.vendor_id if appariement.vendor else None}
 
@@ -109,7 +121,7 @@ def construire_graphe(pipeline: Pipeline, checkpointer=None):
             decision = interrupt({
                 "fichier": Path(etat["fichier"]).name,
                 "erreurs_schema": etat.get("erreurs_schema"),
-                "problemes": bloquants(etat.get("problemes", [])),
+                "problemes": blocking(etat.get("problemes", [])),
                 "refus": refus,
             })
             if decision not in ("approuver", "rejeter"):
@@ -139,8 +151,7 @@ def construire_graphe(pipeline: Pipeline, checkpointer=None):
         problemes = [p.to_dict() for p in pipeline.check(Invoice(**etat["facture"]))[0]]
         if any(p["severity"] == CRITICAL for p in problemes):
             return {"problemes": problemes, "statut": REJECTED}
-        deja_vus = {(p["code"], p["message"]) for p in etat.get("problemes", [])}
-        if any((p["code"], p["message"]) not in deja_vus for p in bloquants(problemes)):
+        if blocking(problemes, seen=etat.get("problemes", [])):
             return {"problemes": problemes, "statut": REVIEW, "decision_humaine": None}
         return {}
 
@@ -164,11 +175,12 @@ def construire_graphe(pipeline: Pipeline, checkpointer=None):
         pipeline.store.save(tx, ligne)
 
     g = StateGraph(EtatFacture)
-    for noeud in (extraire, valider, reparer, signaler_humain, enregistrer):
+    for noeud in (extraire, valider, reparer, relire, signaler_humain, enregistrer):
         g.add_node(noeud.__name__, noeud)
     g.add_edge(START, "extraire")
     g.add_conditional_edges("extraire", apres_llm)
     g.add_conditional_edges("reparer", apres_llm)
+    g.add_edge("relire", "valider")
     g.add_conditional_edges("valider", apres_validation)
     g.add_edge("signaler_humain", "enregistrer")
     g.add_conditional_edges("enregistrer", apres_enregistrement)

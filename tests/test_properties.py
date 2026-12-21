@@ -7,7 +7,7 @@ from decimal import Decimal
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from invoice_agent import config
+from invoice_agent import config, review
 from invoice_agent.dates import readings, resolve
 from invoice_agent.extractors import BaseExtractor
 from invoice_agent.importing import import_path, parse_amount
@@ -166,3 +166,45 @@ def test_never_pays_for_more_than_ordered_and_received(events):
         for line in store.order_lines("PO-1004"):
             assert line.billed <= min(ordered[line.line_no][1], received[line.line_no])
     assert store.approved_on_po("PO-1004") <= Decimal("5100")
+
+
+# --- Human review and memory ---
+
+ACTIONS = st.lists(st.one_of(
+    st.tuples(st.just("process"), st.sampled_from(["A-1", "a1", "0044871", "F-2041", None]),
+              st.sampled_from(["PO-1001", "PO-9999", None]), st.sampled_from(["03/04/2026", "05/06/2026", "2026-10-05"])),
+    st.tuples(st.sampled_from(["approve", "reject", "recheck"]), st.integers(1, 8)),
+    st.tuples(st.just("correct"), st.integers(1, 8), st.sampled_from(["invoice_number", "po_number", "invoice_date", "total",
+                                                                      "vendor_name", "currency", "subtotal"]),
+              st.sampled_from(["A-1", "F-2041", "PO-1001", "2026-04-03", "2026-03-04", "1172.70", "", "USD", "-5", "x"])),
+), max_size=14)
+
+
+@SLOW_OK
+@given(ACTIONS)
+def test_any_sequence_of_reviews_keeps_the_books_right(actions):
+    """People may do anything in any order: no crash, no double payment, statuses always in step."""
+    store = memory_store()
+    for what, *args in actions:
+        if what == "process":
+            number, po, printed = args
+            answer = {**BASE, "invoice_number": number, "po_number": po, "invoice_date_text": printed, "due_date_text": None,
+                      "due_date": None, "invoice_date": None}
+            Pipeline(Answers(json.dumps(answer)), store, write_results=False).process(DOC)
+            continue
+        p = Pipeline(BaseExtractor(), store)
+        try:
+            if what == "correct":
+                review.correct(p, args[0], {args[1]: args[2]})
+            else:
+                getattr(review, what)(p, args[0])
+        except ValueError:
+            pass  # refused with an explanation
+    rows = store.query("SELECT i.*, t.status AS tx_status FROM invoices i JOIN transactions t ON t.id = i.transaction_id")
+    assert all(r["status"] == r["tx_status"] for r in rows)
+    live = [(r["vendor_key"], r["invoice_key"]) for r in rows if r["status"] != "REJECTED" and r["invoice_key"]]
+    assert len(live) == len(set(live))
+    for r in rows:
+        by_human = '"HUMAN_DECISION"' in r["issues_json"]
+        if r["status"] == "APPROVED" and not by_human:
+            assert not any(i["severity"] in ("ERROR", "CRITICAL") for i in json.loads(r["issues_json"]))

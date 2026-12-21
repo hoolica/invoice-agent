@@ -87,7 +87,7 @@ def check_vendor(inv: Invoice, m: VendorMatch) -> list[Issue]:
     issues: list[Issue] = []
     if m.vendor is None:
         issues.append(Issue("UNKNOWN_VENDOR", ERROR,
-                            f"\"{inv.vendor_name}\" not in the vendor file (best score {m.score:.0f}/100)",
+                            f"\"{inv.vendor_name}\" not in the vendor file",
                             "vendor_name"))
         return issues
     if m.method == "fuzzy_name" and m.score < config.VENDOR_MATCH_AUTO:

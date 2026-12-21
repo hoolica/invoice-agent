@@ -13,6 +13,7 @@ from langgraph.types import Command  # noqa: E402
 from invoice_agent import config  # noqa: E402
 from invoice_agent.extractors import BaseExtractor, MockExtractor  # noqa: E402
 from invoice_agent.pipeline import Pipeline  # noqa: E402
+from invoice_agent.review import correct  # noqa: E402
 from invoice_agent.schema import Invoice  # noqa: E402
 from langgraph_agent.graphe import apres_validation, construire_graphe  # noqa: E402
 
@@ -227,3 +228,22 @@ def test_arret_brutal_juste_apres_l_enregistrement(store, monkeypatch):
     graphe.invoke(None, cfg)                                 # reprise après la panne
     assert graphe.get_state(cfg).values["statut"] == "APPROVED"
     assert [r["status"] for r in store.query("SELECT status FROM transactions")] == ["APPROVED"]
+
+
+def test_relecture_guidee_par_la_memoire(store):
+    """Erreur déjà corrigée par un humain pour ce fournisseur : le graphe relit une seule fois, avec l'indice."""
+    pipeline = Pipeline(extractor=MockExtractor(), store=store)
+    pipeline.process(INVOICES / "02_plomberie_st_hubert.pdf")            # attend un humain
+    correct(pipeline, 1, {"invoice_number": "PSH-7799"}, note="Sous Folio")
+
+    mauvaise = json.loads((config.DATA_DIR / "expected" / "02_plomberie_st_hubert.json").read_text(encoding="utf-8"))
+    bonne = {**mauvaise, "invoice_number": "PSH-7802"}
+    for reponses, attendu, codes in (([mauvaise, bonne], "PSH-7802", {"READ_AGAIN"}),
+                                     ([mauvaise, mauvaise], "PSH-7781", {"READ_AGAIN", "LOOKS_MISREAD"})):
+        llm = LLMScripte([json.dumps(r) for r in reponses])
+        graphe = construire_graphe(Pipeline(extractor=llm, store=store), InMemorySaver())
+        cfg = {"configurable": {"thread_id": attendu}}
+        graphe.invoke({"fichier": FACTURE_02}, cfg)
+        v = graphe.get_state(cfg).values
+        assert v["facture"]["invoice_number"] == attendu and codes <= {p["code"] for p in v["problemes"]}
+        assert len(llm.prompts) == 2 and "Sous Folio" in llm.prompts[1] and len(v["appels_llm"]) == 2

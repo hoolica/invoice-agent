@@ -108,6 +108,18 @@ invoice_lines_t = sa.Table(  # which order line each approved unit was billed on
     sa.Column("po_number", sa.Text, nullable=False), sa.Column("line_no", sa.Integer, nullable=False),
     sa.Column("quantity", QUANTITY, nullable=False),
 )
+corrections_t = sa.Table(  # made by people; the ones with learn = 1 are the memory of the vendor
+    "corrections", meta,
+    sa.Column("id", sa.Integer, primary_key=True),
+    sa.Column("transaction_id", sa.Integer, sa.ForeignKey("transactions.id"), nullable=False),
+    sa.Column("vendor_id", sa.Text, index=True),
+    sa.Column("field", sa.Text, nullable=False),
+    sa.Column("read_value", sa.Text), sa.Column("correct_value", sa.Text), sa.Column("printed_text", sa.Text),
+    sa.Column("note", sa.Text),
+    sa.Column("learn", sa.Integer, nullable=False),
+    sa.Column("author", sa.Text, nullable=False),
+    sa.Column("created_at", sa.DateTime, nullable=False),
+)
 _live = sa.text("status <> 'REJECTED'")
 sa.Index("uq_live_invoice", invoices_t.c.vendor_key, invoices_t.c.invoice_key, unique=True,
          sqlite_where=_live, postgresql_where=_live)
@@ -306,12 +318,13 @@ class Store:
     # --- Processed invoices ---
 
     def find_duplicate(self, vendor_id: str | None, vendor_name: str | None, gst_number: str | None,
-                       invoice_number: str | None):
+                       invoice_number: str | None, exclude: int | None = None):
         v, i = vendor_key(vendor_id, vendor_name, gst_number), invoice_key(invoice_number)
         if not v or not i:
             return None
         rows = self.query("""SELECT t.id, t.file_name FROM invoices i JOIN transactions t ON t.id = i.transaction_id
-                             WHERE i.vendor_key = :v AND i.invoice_key = :i AND i.status <> 'REJECTED'""", v=v, i=i)
+                             WHERE i.vendor_key = :v AND i.invoice_key = :i AND i.status <> 'REJECTED'
+                               AND t.id <> :x""", v=v, i=i, x=exclude or 0)
         return rows[0] if rows else None
 
     def approved_on_po(self, po_number: str) -> Decimal:
@@ -341,20 +354,57 @@ class Store:
             tx_id = c.execute(transactions_t.insert().values(
                 processed_at=now_utc(), **{k: _clean(v) for k, v in tx.items()})).inserted_primary_key[0]
             if invoice_row:
-                r = {k: _clean(v) for k, v in invoice_row.items()}
-                issues, data, gst = r.pop("issues"), r.pop("data"), r.pop("vendor_gst_number", None)
-                lines = r.pop("lines", [])
-                r["po_number"] = (r["po_number"] or "").strip().upper() or None
-                c.execute(invoices_t.insert().values(
-                    transaction_id=tx_id, invoice_key=invoice_key(r["invoice_number"]),
-                    vendor_key=vendor_key(r["vendor_id"], r["vendor_name"], gst),
-                    issues_json=json.dumps(issues, ensure_ascii=False),
-                    data_json=json.dumps(data, ensure_ascii=False), **r))
+                values, lines = self._invoice_values(tx_id, invoice_row)
+                c.execute(invoices_t.insert().values(transaction_id=tx_id, **values))
                 if lines:
-                    c.execute(invoice_lines_t.insert(), [
-                        {"transaction_id": tx_id, "position": n, "po_number": r["po_number"], "line_no": line_no,
-                         "quantity": qty} for n, (line_no, qty) in enumerate(lines)])
+                    c.execute(invoice_lines_t.insert(), lines)
             return tx_id
+
+    @staticmethod
+    def _invoice_values(tx_id: int, invoice_row: dict) -> tuple[dict, list[dict]]:
+        r = {k: _clean(v) for k, v in invoice_row.items()}
+        issues, data, gst = r.pop("issues"), r.pop("data"), r.pop("vendor_gst_number", None)
+        lines = r.pop("lines", [])
+        r["po_number"] = (r["po_number"] or "").strip().upper() or None
+        r |= {"invoice_key": invoice_key(r["invoice_number"]), "vendor_key": vendor_key(r["vendor_id"], r["vendor_name"], gst),
+              "issues_json": _json(issues), "data_json": _json(data)}
+        return r, [{"transaction_id": tx_id, "position": n, "po_number": r["po_number"], "line_no": line_no, "quantity": q}
+                   for n, (line_no, q) in enumerate(lines)]
+
+    # --- Human review and memory ---
+
+    def invoice(self, tx_id: int):
+        rows = self._rows(sa.select(invoices_t).where(invoices_t.c.transaction_id == tx_id))
+        return rows[0] if rows else None
+
+    def update_invoice(self, tx_id: int, invoice_row: dict) -> None:
+        """New content and status after a human review."""
+        with self.transaction() as c:
+            values, lines = self._invoice_values(tx_id, invoice_row)
+            c.execute(invoice_lines_t.delete().where(invoice_lines_t.c.transaction_id == tx_id))
+            c.execute(invoices_t.update().where(invoices_t.c.transaction_id == tx_id).values(**values))
+            c.execute(transactions_t.update().where(transactions_t.c.id == tx_id).values(status=values["status"]))
+            if lines:
+                c.execute(invoice_lines_t.insert(), lines)
+
+    def add_correction(self, tx_id: int, vendor_id: str | None, correction: dict, note: str | None, learn: bool,
+                       author: str) -> None:
+        with self.transaction() as c:
+            c.execute(corrections_t.insert().values(
+                transaction_id=tx_id, vendor_id=vendor_id, note=_clean(note), learn=int(learn), author=author,
+                created_at=now_utc(), **{k: _clean(v) for k, v in correction.items()}))
+
+    def memory(self, vendor_id: str | None = None) -> list:
+        """What people taught us, for one vendor or for all."""
+        t = corrections_t.c
+        stmt = sa.select(corrections_t).where(t.learn == 1).order_by(t.id)
+        return self._rows(stmt.where(t.vendor_id == vendor_id) if vendor_id else stmt)
+
+    def forget(self, correction_id: int) -> bool:
+        """Stop using a correction. The row stays: it is part of the invoice's history."""
+        with self.transaction() as c:
+            t = corrections_t.c
+            return c.execute(corrections_t.update().where(t.id == correction_id, t.learn == 1).values(learn=0)).rowcount == 1
 
 
 def cents(value) -> Decimal:
@@ -364,6 +414,10 @@ def cents(value) -> Decimal:
 def units(value) -> Decimal:
     """Quantities and unit prices keep 4 decimals (0.62 $ per flyer, 2.5 hours...)."""
     return Decimal(str(value or 0)).quantize(Decimal("0.0001"))
+
+
+def _json(value) -> str:
+    return json.dumps(value, ensure_ascii=False)
 
 
 def _clean(value):
