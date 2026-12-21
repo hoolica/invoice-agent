@@ -1,0 +1,14 @@
+{
+  "receipt_number": "REC-503",
+  "po_number": "PO-1004",
+  "received_date_text": "2026-10-29",
+  "lines": [
+    {
+      "description": "Nitrile safety gloves, box 100",
+      "quantity": 2
+    }
+  ],
+  "extraction_notes": [
+    "2 boxes crushed, refused by the warehouse"
+  ]
+}

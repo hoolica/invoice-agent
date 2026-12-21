@@ -23,6 +23,7 @@ from .matching import (
 from .prompts import PROMPT_VERSION
 from .schema import Invoice
 from .storage import Store
+from .three_way import check_lines, link_lines
 from .validation import CRITICAL, ERROR, Issue, normalize_invoice, validate_invoice
 
 APPROVED, REVIEW, REJECTED, FAILED = "APPROVED", "NEEDS_REVIEW", "REJECTED", "FAILED"
@@ -111,8 +112,11 @@ class Pipeline:
         habit = MDY if vm.vendor and vm.vendor.country == "US" else None
         issues = resolve_dates(inv, habit) + validate_invoice(inv)
         issues += check_vendor(inv, vm)
-        issues += check_purchase_order(inv, vm.vendor, self.store.purchase_order(normalize_po(inv.po_number) or ""),
-                                       self._already_billed(inv, vm.vendor))
+        po = self.store.purchase_order(normalize_po(inv.po_number) or "")
+        issues += check_purchase_order(inv, vm.vendor, po, self._already_billed(inv, vm.vendor))
+
+        if po and po.currency == inv.currency:
+            issues += check_lines(inv, po.po_number, po.receipt_required == "yes", self.store.order_lines(po.po_number))
 
         # Duplicates (same vendor + invoice number)
         vendor_id = vm.vendor.vendor_id if vm.vendor else None
@@ -132,9 +136,11 @@ class Pipeline:
             return self.store.approved_without_po(vendor.vendor_id, config.NO_PO_WINDOW_DAYS)
         return Decimal("0")
 
-    @staticmethod
-    def invoice_row(inv: Invoice, vendor_id: str | None, status: str, issues: list[dict]) -> dict:
+    def invoice_row(self, inv: Invoice, vendor_id: str | None, status: str, issues: list[dict]) -> dict:
+        order_lines = self.store.order_lines(normalize_po(inv.po_number) or "")
         return {
+            "lines": [(line.line_no, li.quantity) for li, line in link_lines(inv, order_lines)
+                      if line and (li.quantity or 0) > 0],
             "vendor_id": vendor_id, "vendor_name": inv.vendor_name, "vendor_gst_number": inv.vendor_gst_number,
             "currency": inv.currency, "invoice_number": inv.invoice_number,
             "invoice_date": inv.invoice_date, "po_number": inv.po_number, "net_amount": inv.net_amount,

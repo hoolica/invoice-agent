@@ -7,6 +7,7 @@ psycopg[binary]>=3.2   # only used with a PostgreSQL DATABASE_URL
 python-dotenv>=1.0
 pytest>=8.0
 hypothesis>=6.100
+pytest-timeout>=2.3
 # LangGraph version (langgraph_agent/):
 langgraph>=1.2
 langgraph-checkpoint-sqlite>=3.1

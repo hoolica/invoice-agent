@@ -13,7 +13,7 @@ from invoice_agent.extractors import BaseExtractor
 from invoice_agent.importing import import_path, parse_amount
 from invoice_agent.pipeline import Pipeline
 from invoice_agent.schema import Invoice
-from invoice_agent.storage import Store
+from invoice_agent.storage import Store, receipts_t
 
 DOC = config.DATA_DIR / "invoices" / "01_fournitures_laval.pdf"
 BASE = json.loads((config.DATA_DIR / "expected" / "01_fournitures_laval.json").read_text(encoding="utf-8"))
@@ -132,3 +132,37 @@ def test_a_date_is_never_silently_wrong(day, delay, style, habit):
 @given(st.text(max_size=25))
 def test_any_text_can_be_offered_as_a_date(s):
     assert all(isinstance(d, date) for d in readings(s).values())
+
+
+# --- Three-way match ---
+
+@SLOW_OK
+@given(st.lists(st.one_of(
+    st.tuples(st.just("receive"), st.integers(1, 2), st.integers(1, 40)),
+    st.tuples(st.just("bill"), st.lists(st.tuples(st.integers(1, 2), st.integers(1, 40), st.sampled_from([0.9, 1, 1.02, 1.05])),
+                                        min_size=1, max_size=3))), max_size=12))
+def test_never_pays_for_more_than_ordered_and_received(events):
+    """Any sequence of deliveries and invoices, in any order."""
+    ordered = {1: ("Nitrile safety gloves, box of 100", 60, 12.40), 2: ('Steel shelving unit 72"', 3, 649.00)}
+    store = memory_store()
+    with store.transaction() as c:
+        c.execute(receipts_t.delete())
+    received = {1: 0, 2: 0}
+    for n, (what, *args) in enumerate(events):
+        if what == "receive":
+            line_no, qty = args
+            received[line_no] += qty
+            store.upsert(receipts_t, {"receipt_number": f"R{n}", "po_number": "PO-1004", "line_no": line_no, "quantity": qty})
+            continue
+        lines = [{"description": ordered[k][0], "quantity": q, "unit_price": round(ordered[k][2] * f, 2),
+                  "amount": round(q * round(ordered[k][2] * f, 2), 2)} for k, q, f in args[0]]
+        subtotal = round(sum(x["amount"] for x in lines), 2)
+        hst = float(round(Decimal(str(subtotal)) * Decimal("0.13"), 2))
+        inv = {"vendor_name": "Northbridge Industrial Supply Ltd.", "vendor_gst_number": "845678901RT0001",
+               "invoice_number": f"N{n}", "invoice_date": "2026-10-12", "invoice_date_text": "2026-10-12",
+               "po_number": "PO-1004", "line_items": lines, "subtotal": subtotal, "hst_amount": hst,
+               "total": round(subtotal + hst, 2)}
+        Pipeline(Answers(json.dumps(inv)), store, write_results=False).process(DOC)
+        for line in store.order_lines("PO-1004"):
+            assert line.billed <= min(ordered[line.line_no][1], received[line.line_no])
+    assert store.approved_on_po("PO-1004") <= Decimal("5100")

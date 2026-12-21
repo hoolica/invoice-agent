@@ -103,10 +103,25 @@ CASES = [
     case("v16_customer_number", "W03", "0099812", (("2026-10-27", "2026-10-27"), None), [("Stretch film, case", 6, 58.4)],
          GST | PST7, "APPROVED", "Customer, order and delivery numbers next to the invoice number", layout="grid",
          po="PO-2003", extra=("Customer no.: 0044871   Delivery no.: 5520193   Sales order: SO-77120",)),
+    # PO-2010 is compared line by line: 20 life jackets ordered, 12 received; 10 flare kits ordered and received
+    case("v17_partial_delivery", "W01", "PMS-20611", (("November 2, 2026", "2026-11-02"), None),
+         [("Adult life jacket", 12, 64.0)], GST | PST7, "APPROVED", "Only the 12 units received are billed", po="PO-2010"),
+    case("v18_not_received", "W01", "PMS-20634", (("November 5, 2026", "2026-11-05"), None),
+         [("Life jacket, adult", 8, 64.0)], GST | PST7, "NEEDS_REVIEW", "Bills 8 units that have not arrived",
+         layout="band", po="PO-2010"),
+    case("v19_price_above_po", "W01", "PMS-20640", (("November 6, 2026", "2026-11-06"), None),
+         [("Signal flare kit", 5, 95.0)], GST | PST7, "NEEDS_REVIEW", "Unit price above the purchase order",
+         layout="grid", po="PO-2010"),
+    case("v20_not_ordered", "W01", "PMS-20655", (("November 9, 2026", "2026-11-09"), None),
+         [("Signal flare kit", 2, 89.5), ("Rush handling", 1, 40.0)], GST | PST7, "NEEDS_REVIEW",
+         "Extra line that was never ordered", po="PO-2010"),
 ]
 ORDERS = [("PO-2001", "W01", 2000, "CAD"), ("PO-2002", "W02", 900, "CAD"), ("PO-2003", "W03", 1200, "CAD"),
           ("PO-2004", "W04", 3000, "CAD"), ("PO-2005", "W05", 1000, "CAD"), ("PO-2006", "W06", 700, "CAD"),
-          ("PO-2007", "W07", 1500, "USD"), ("PO-2008", "W08", 1000, "CAD"), ("PO-2009", "W08", 2500, "CAD")]
+          ("PO-2007", "W07", 1500, "USD"), ("PO-2008", "W08", 1000, "CAD"), ("PO-2009", "W08", 2500, "CAD"),
+          ("PO-2010", "W01", 2175, "CAD")]
+ORDER_LINES = [("PO-2010", 1, "Life jacket adult", 20, 64.0), ("PO-2010", 2, "Signal flare kit", 10, 89.5)]
+RECEIPTS = [("REC-810", "PO-2010", 1, 12, "2026-10-30"), ("REC-811", "PO-2010", 2, 10, "2026-10-31")]
 
 TEXT = {
     "en": dict(title="INVOICE", number="Invoice no.", date="Date", due="Due", po="Your PO", to="Bill to", desc="Description",
@@ -292,8 +307,13 @@ def main() -> None:
     (OUT / "scenarios.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), "utf-8")
     rows = [f"{k},{n},{g or ''},{s or ''},{p},{country}" for k, (n, _, g, s, p, country) in VENDORS.items()]
     (OUT / "vendors.csv").write_text("vendor_id,name,gst_number,qst_number,province,country\n" + "\n".join(rows) + "\n", "utf-8")
-    rows = [f"{n},{v},{a:.2f},OPEN,{cur}" for n, v, a, cur in ORDERS]
-    (OUT / "purchase_orders.csv").write_text("po_number,vendor_id,amount_before_tax,status,currency\n" + "\n".join(rows) + "\n",
+    tables = {"purchase_order_lines.csv": ("po_number,line_no,description,quantity,unit_price", ORDER_LINES),
+              "receipts.csv": ("receipt_number,po_number,line_no,quantity,received_on", RECEIPTS)}
+    for name, (header, content) in tables.items():
+        (OUT / name).write_text("\n".join([header, *(",".join(map(str, r)) for r in content)]) + "\n", "utf-8")
+    with_lines = {r[0] for r in ORDER_LINES}
+    rows = [f"{n},{v},{a:.2f},OPEN,{cur},{'yes' if n in with_lines else 'no'}" for n, v, a, cur in ORDERS]
+    (OUT / "purchase_orders.csv").write_text("po_number,vendor_id,amount_before_tax,status,currency,receipt_required\n" + "\n".join(rows) + "\n",
                                              "utf-8")
     print(f"{len(CASES)} invoices generated in {OUT}")
 

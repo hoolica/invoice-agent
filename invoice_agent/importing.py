@@ -1,4 +1,4 @@
-"""Import vendors and purchase orders from a folder: CSV files, or documents read by the LLM.
+"""Import vendors, purchase orders and receipts from a folder: CSV files, or documents read by the LLM.
 
 An existing record is never overwritten silently: different content is a "conflict" unless update=True.
 A purchase order read from a document is only OPEN if its content is consistent, otherwise it waits
@@ -15,10 +15,12 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from . import config
-from .extractors import PURCHASE_ORDER, BaseExtractor, ExtractionError
+from .dates import readings
+from .extractors import PURCHASE_ORDER, RECEIPT, BaseExtractor, DocKind, ExtractionError
 from .matching import check_vendor, match_vendor, normalize_po
 from .schema import Invoice, PurchaseOrderDoc
-from .storage import PO_STATUSES, Store, purchase_orders_t, vendors_t
+from .storage import PO_STATUSES, Store, po_lines_t, purchase_orders_t, receipts_t, units, vendors_t
+from .three_way import find_line
 from .validation import ERROR, D, close
 
 MAX_AMOUNT = Decimal("1e11")
@@ -26,7 +28,7 @@ MAX_AMOUNT = Decimal("1e11")
 
 @dataclass
 class Imported:
-    kind: str      # vendor | purchase_order | file
+    kind: str      # vendor | purchase_order | order_line | receipt | file
     key: str
     outcome: str   # created | unchanged | updated | conflict | to_confirm | invalid
     message: str = ""
@@ -71,6 +73,34 @@ def required(row: dict, name: str) -> str:
     return row[name]
 
 
+def yes_no(row: dict, name: str, default: str) -> str:
+    value = (row.get(name) or default).lower()
+    if value not in ("yes", "no"):
+        raise ValueError(f"{name} must be yes or no: {value!r}")
+    return value
+
+
+def whole_number(row: dict, name: str) -> int:
+    if not re.fullmatch(r"\d{1,6}", required(row, name)):
+        raise ValueError(f"{name} is not a number: {row[name]!r}")
+    return int(row[name])
+
+
+def quantity(value) -> Decimal:
+    number = parse_amount(str(value if value is not None else ""))
+    if units(number) <= 0:
+        raise ValueError(f"quantity must be positive: {value!r}")
+    return units(number)
+
+
+def single_date(text: str | None) -> str:
+    """ISO date, refused if it can be read in two ways."""
+    days = set(readings(text).values())
+    if len(days) != 1:
+        raise ValueError(f"unclear date: {text!r}")
+    return str(days.pop())
+
+
 def read_csv(path: Path) -> tuple[set[str], list[dict]]:
     """Rows as dicts. Accepts commas or semicolons, UTF-8 or Windows encoding (French Excel)."""
     raw = path.read_bytes()
@@ -87,10 +117,7 @@ def read_csv(path: Path) -> tuple[set[str], list[dict]]:
 
 def import_vendor(store: Store, row: dict, source: str, update: bool) -> Imported:
     key = required(row, "vendor_id")
-    po_required = (row.get("po_required") or "no").lower()
-    if po_required not in ("yes", "no"):
-        raise ValueError(f"po_required must be yes or no: {po_required!r}")
-    values = {"vendor_id": key, "name": required(row, "name"), "po_required": po_required,
+    values = {"vendor_id": key, "name": required(row, "name"), "po_required": yes_no(row, "po_required", "no"),
               "gst_number": re.sub(r"\s", "", row.get("gst_number", "")).upper() or None,
               "qst_number": re.sub(r"\s", "", row.get("qst_number", "")).upper() or None,
               "country": (row.get("country") or "CA").upper(),
@@ -108,14 +135,36 @@ def import_po_row(store: Store, row: dict, source: str, update: bool) -> Importe
         raise ValueError(f"unknown vendor: {vendor_id}")
     values = {"po_number": key, "vendor_id": vendor_id, "status": status, "source": source,
               "amount_before_tax": positive_amount(row.get("amount_before_tax", "")),
-              "currency": currency_code(row.get("currency"))}
+              "currency": currency_code(row.get("currency")),
+              "receipt_required": yes_no(row, "receipt_required", "yes")}
     return Imported("purchase_order", key, store.upsert(purchase_orders_t, values, update))
 
 
-# Recognized by their columns, not by their name. Order matters: orders refer to vendors.
+def import_order_line(store: Store, row: dict, source: str, update: bool) -> Imported:
+    po_number, line_no = normalize_po(required(row, "po_number")), whole_number(row, "line_no")
+    if store.purchase_order(po_number) is None:
+        raise ValueError(f"unknown purchase order: {po_number}")
+    values = {"po_number": po_number, "line_no": line_no, "description": required(row, "description"),
+              "quantity": quantity(row.get("quantity")), "unit_price": units(positive_amount(row.get("unit_price", "")))}
+    return Imported("order_line", f"{po_number}/{line_no}", store.upsert(po_lines_t, values, update))
+
+
+def import_receipt_row(store: Store, row: dict, source: str, update: bool) -> Imported:
+    number, po_number = required(row, "receipt_number"), normalize_po(required(row, "po_number"))
+    line_no = whole_number(row, "line_no")
+    if line_no not in {x.line_no for x in store.order_lines(po_number)}:
+        raise ValueError(f"unknown order line: {po_number}/{line_no}")
+    values = {"receipt_number": number, "po_number": po_number, "line_no": line_no, "source": source,
+              "quantity": quantity(row.get("quantity")), "received_on": single_date(row.get("received_on"))}
+    return Imported("receipt", f"{number}:{po_number}/{line_no}", store.upsert(receipts_t, values, update))
+
+
+# Recognized by their columns, not by their name. Order matters: orders refer to vendors, and so on.
 CSV_KINDS = [
     ("vendor", {"vendor_id", "name"}, "vendor_id", import_vendor),
     ("purchase_order", {"po_number", "vendor_id", "amount_before_tax"}, "po_number", import_po_row),
+    ("order_line", {"po_number", "line_no", "description", "quantity", "unit_price"}, "po_number", import_order_line),
+    ("receipt", {"receipt_number", "po_number", "line_no", "quantity"}, "receipt_number", import_receipt_row),
 ]
 
 
@@ -144,16 +193,48 @@ def import_po_document(store: Store, path: Path, reader: BaseExtractor | None, u
     amount = positive_amount(str(doc.subtotal if doc.subtotal is not None else ""))
     currency = currency_code(doc.currency)
     vendor_id, reasons = review_po_document(doc, store)
-    outcome = store.upsert(purchase_orders_t, {
+    lines = [{"line_no": n, "description": x.description, "quantity": units(x.quantity), "unit_price": units(x.unit_price)}
+             for n, x in enumerate(doc.lines, start=1) if (x.quantity or 0) > 0 and (x.unit_price or 0) > 0]
+    if len(lines) < len(doc.lines):
+        reasons.append("some lines have no quantity or price")
+    outcome = store.save_order({
         "po_number": key, "vendor_id": vendor_id, "amount_before_tax": amount, "currency": currency,
-        "status": "TO_CONFIRM" if reasons else "OPEN", "source": path.name}, update)
+        "status": "TO_CONFIRM" if reasons else "OPEN", "source": path.name}, lines, update)
     if reasons and outcome in ("created", "updated"):
         outcome = "to_confirm"
     return Imported("purchase_order", key, outcome, "; ".join(reasons))
 
 
-def import_path(store: Store, path: Path, reader: BaseExtractor | None = None, update: bool = False) -> list[Imported]:
-    """Import one file, or every CSV and document directly inside a folder."""
+def import_receipt_document(store: Store, path: Path, reader: BaseExtractor | None, update: bool) -> Imported:
+    """All or nothing: a receipt read only in part would block, or allow, the wrong payments."""
+    if reader is None:
+        raise ValueError("an extractor is needed to read this document")
+    doc = reader.extract(path, RECEIPT).data
+    number, po_number = (doc.receipt_number or "").strip(), normalize_po(doc.po_number)
+    if not number or not po_number:
+        raise ValueError("receipt number or purchase order number not found")
+    if doc.extraction_notes:
+        raise ValueError(f"to enter by hand, flagged by the model: {'; '.join(doc.extraction_notes)}")
+    order_lines, day, received = store.order_lines(po_number), single_date(doc.received_date_text), {}
+    if not order_lines or not doc.lines:
+        raise ValueError(f"no lines to compare, order {po_number}")
+    for item in doc.lines:
+        line = find_line(item.description, None, order_lines)
+        if line is None:
+            raise ValueError(f"\"{item.description}\" not found on {po_number}")
+        received[line.line_no] = received.get(line.line_no, Decimal("0")) + quantity(item.quantity)
+    with store.transaction():
+        outcomes = {store.upsert(receipts_t, {"receipt_number": number, "po_number": po_number, "line_no": n, "quantity": q,
+                                              "received_on": day, "source": path.name}, update)
+                    for n, q in received.items()}
+        if len(outcomes) > 1 and not update:
+            raise ValueError(f"{number} was already recorded with other content")
+    return Imported("receipt", f"{number}:{po_number}", outcomes.pop() if len(outcomes) == 1 else "updated")
+
+
+def import_path(store: Store, path: Path, reader: BaseExtractor | None = None, update: bool = False,
+                kind: DocKind = PURCHASE_ORDER) -> list[Imported]:
+    """Import one file, or every CSV and document directly inside a folder. kind: what the documents are."""
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(path)
@@ -162,7 +243,7 @@ def import_path(store: Store, path: Path, reader: BaseExtractor | None = None, u
 
     tables = [(p, *read_csv(p)) for p in files if p.suffix.lower() == ".csv"]
     known = set()
-    for kind, columns, key, importer in CSV_KINDS:
+    for name, columns, key, importer in CSV_KINDS:
         for p, header, rows in tables:
             if p in known or not columns <= header:
                 continue
@@ -171,14 +252,15 @@ def import_path(store: Store, path: Path, reader: BaseExtractor | None = None, u
                 try:
                     report.append(importer(store, row, p.name, update))
                 except ValueError as exc:
-                    report.append(Imported(kind, row.get(key) or "?", "invalid", f"{p.name}: {exc}"))
+                    report.append(Imported(name, row.get(key) or "?", "invalid", f"{p.name}: {exc}"))
     report += [Imported("file", p.name, "invalid", f"unrecognized columns: {', '.join(sorted(h))}")
                for p, h, _ in tables if p not in known]
 
+    import_document = import_receipt_document if kind is RECEIPT else import_po_document
     for p in files:
         if config.is_document(p):
             try:
-                report.append(import_po_document(store, p, reader, update))
+                report.append(import_document(store, p, reader, update))
             except (ValueError, ExtractionError) as exc:
                 report.append(Imported("file", p.name, "invalid", str(exc)))
                 if getattr(exc, "fatal", False):

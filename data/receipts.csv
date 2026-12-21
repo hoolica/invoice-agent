@@ -1,0 +1,3 @@
+receipt_number,po_number,line_no,quantity,received_on
+REC-501,PO-1004,1,50,2026-10-10
+REC-501,PO-1004,2,3,2026-10-10

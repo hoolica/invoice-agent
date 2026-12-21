@@ -1,0 +1,38 @@
+{
+  "vendor_name": "Pacific Marine Supply Ltd.",
+  "vendor_address": "410 Harbour Rd, Vancouver, BC V6A 1E1",
+  "vendor_gst_number": "701234567RT0001",
+  "vendor_qst_number": null,
+  "invoice_number": "PMS-20655",
+  "invoice_date": "2026-11-09",
+  "invoice_date_text": "November 9, 2026",
+  "due_date": null,
+  "due_date_text": null,
+  "po_number": "PO-2010",
+  "currency": "CAD",
+  "bill_to_name": "Groupe Démo inc.",
+  "line_items": [
+    {
+      "description": "Signal flare kit",
+      "quantity": 2,
+      "unit_price": 89.5,
+      "amount": 179.0
+    },
+    {
+      "description": "Rush handling",
+      "quantity": 1,
+      "unit_price": 40.0,
+      "amount": 40.0
+    }
+  ],
+  "subtotal": 219.0,
+  "discount_amount": null,
+  "shipping_amount": null,
+  "gst_amount": 10.95,
+  "qst_amount": null,
+  "hst_amount": null,
+  "pst_amount": 15.33,
+  "sales_tax_amount": null,
+  "total": 245.28,
+  "extraction_notes": []
+}

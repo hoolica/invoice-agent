@@ -78,5 +78,25 @@
     "file": "v16_customer_number.pdf",
     "scenario": "Customer, order and delivery numbers next to the invoice number",
     "expected_status": "APPROVED"
+  },
+  {
+    "file": "v17_partial_delivery.pdf",
+    "scenario": "Only the 12 units received are billed",
+    "expected_status": "APPROVED"
+  },
+  {
+    "file": "v18_not_received.pdf",
+    "scenario": "Bills 8 units that have not arrived",
+    "expected_status": "NEEDS_REVIEW"
+  },
+  {
+    "file": "v19_price_above_po.pdf",
+    "scenario": "Unit price above the purchase order",
+    "expected_status": "NEEDS_REVIEW"
+  },
+  {
+    "file": "v20_not_ordered.pdf",
+    "scenario": "Extra line that was never ordered",
+    "expected_status": "NEEDS_REVIEW"
   }
 ]

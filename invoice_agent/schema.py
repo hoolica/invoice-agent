@@ -88,6 +88,22 @@ class Invoice(Extracted):
         return round(self.subtotal - (not with_discount) * discount + (not with_shipping) * shipping, 2)
 
 
+class ReceivedItem(Extracted):
+    description: str = Field(description="Item description as written")
+    quantity: Optional[float] = Field(None, description="Quantity actually received or delivered; null if missing")
+
+
+class ReceiptDoc(Extracted):
+    """Receiving report or signed delivery slip read from a PDF or an image."""
+    receipt_number: Optional[str] = Field(None, description="Receipt or delivery slip number")
+    po_number: Optional[str] = Field(None, description="Purchase order number")
+    received_date_text: Optional[str] = Field(None, description="Date received, exactly as printed")
+    lines: list[ReceivedItem] = Field(default_factory=list, description="Items received")
+    extraction_notes: list[str] = Field(
+        default_factory=list, description="Reading problems, damaged or refused items. Empty if none."
+    )
+
+
 class PurchaseOrderDoc(Extracted):
     """Purchase order read from a PDF or an image."""
     po_number: Optional[str] = Field(None, description="Purchase order number")

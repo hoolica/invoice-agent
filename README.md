@@ -37,13 +37,14 @@ python -m invoice_agent process data/invoices --extractor gemini --reset
 python -m invoice_agent report                   # costs and statuses
 python -m invoice_agent eval --extractor gemini  # field-by-field accuracy
 
-pytest -q                                        # 214 tests, no network calls (also run on PostgreSQL if TEST_DATABASE_URL is set)
+pytest -q                                        # 269 tests, no LLM calls (also run on PostgreSQL if TEST_DATABASE_URL is set)
 ```
 
 ### Purchase orders and PostgreSQL
 
 ```bash
 python -m invoice_agent import data/purchase_orders --extractor gemini   # CSV files, PDFs or images
+python -m invoice_agent import data/receipts --kind receipt --extractor gemini   # receiving reports
 python -m invoice_agent po list                                          # amount used on each order
 python -m invoice_agent po confirm PO-1008 --vendor V003                 # after a human check
 
@@ -89,7 +90,7 @@ To regenerate the invoices: `python scripts/generate_invoices.py` and `python sc
 
 - **Structured output.** The Pydantic schema (`schema.py`) is sent to the model as is: `response_json_schema` for Gemini, a forced tool for Claude. The response is validated again by Pydantic.
 - **Reliable API calls.**
-  - Retries with exponential backoff, only on transient errors (429, 5xx, network). An invalid key (401) fails right away.
+  - Every call has a time limit. Retries with exponential backoff, only on transient errors (429, 5xx, timeout, cut connection). An invalid key (401) fails right away.
   - If the JSON does not match the schema, the validation errors are sent back to the model for another try (limited number of times).
 - **Versioned prompts.** `PROMPT_VERSION` is saved with every transaction and every evaluation, so a regression can be traced to a specific prompt change.
 - **Evaluation and regression checks.** `eval` measures field-by-field accuracy against the reference set, then runs the full checks and counts **false approvals**. `--save-baseline` freezes a baseline; a drop on any field makes the command fail (exit code 1), so it can run in CI before deploying a new prompt or model.
@@ -106,6 +107,7 @@ To regenerate the invoices: `python scripts/generate_invoices.py` and `python sc
 - **Purchase order import.** `import` reads CSV files or PDFs. Existing records are never overwritten silently. An order read from a PDF is usable only if its lines add up and its vendor is known; otherwise it waits for `po confirm`.
 - **Dates.** `03/04/2026` is 3 April or 4 March. The model copies the printed text; the code lists the possible readings and uses the other date on the invoice, or the vendor's country, to choose. If two readings remain, a human decides.
 - **Taxes.** Rates are laws, so they sit in a dated table (`taxes.py`): GST, QST, HST by province (Nova Scotia: 14 % since April 2025) and PST for BC, SK and MB. Combinations that no province bills, and US sales tax, go to review.
+- **Three-way match.** For goods, each invoice line is linked to its order line, then compared with the receipts: item ordered, price at most 2 % above the order, quantity received and not already paid. Partial deliveries and partial invoices add up. Wording may differ, but numbers may not: an M8 bolt is not an M10 bolt. Services (`receipt_required = no`) skip the receipt.
 - **Explainable decisions.** CRITICAL means rejected, ERROR means review, warnings only means approved. Every issue has a code, a severity, a field and a message an accounts payable clerk can read.
 
 ## LangGraph version (`langgraph_agent/`)
@@ -193,7 +195,7 @@ It is not worth it for one linear LLM call followed by checks, and it does not r
 ## Known limitations and next steps
 
 - The test sets are small and synthetic (24 invoices). The next step is to add real anonymized invoices and handwritten ones.
-- No three-way match yet (purchase order ↔ receipt ↔ invoice), and no line-by-line check against the purchase order.
+- The three-way match compares descriptions, not item codes, and does not convert units (box vs piece): a doubt goes to review.
 - A partly taxable invoice (some items exempt) goes to review: tax is checked on the whole amount.
 - Credit notes are detected but not processed: they go to review.
 - The model price table is maintained by hand.
@@ -211,13 +213,14 @@ invoice_agent/
   taxes.py        Canadian tax rates by province and date
   dates.py        Possible readings of a printed date
   matching.py     Vendors (fuzzy matching) and purchase orders
+  three_way.py    Order ↔ receipt ↔ invoice, line by line
   storage.py      Database (SQLite or PostgreSQL), exclusive transactions, tracking views
-  importing.py    Import of vendors and purchase orders (CSV, PDF)
+  importing.py    Import of vendors, purchase orders and receipts (CSV, PDF)
   pipeline.py     Orchestration and decision
   evaluate.py     Evaluation against the reference set, regression detection
   cli.py          Command line
 data/             Invoices, expected results, vendors, purchase orders
 scripts/          Test invoice generation and live demo
 langgraph_agent/  Same agent as a LangGraph graph (graphe.py) + example script (__main__.py)
-tests/            214 pytest tests (no network)
+tests/            269 pytest tests (no LLM calls)
 ```

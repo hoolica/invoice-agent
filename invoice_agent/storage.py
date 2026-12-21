@@ -19,8 +19,10 @@ import sqlalchemy as sa
 
 from . import config
 from .matching import PurchaseOrder, Vendor, normalize_name
+from .three_way import OrderLine
 
 MONEY = sa.Numeric(14, 2).with_variant(sa.Float(), "sqlite")
+QUANTITY = sa.Numeric(16, 4).with_variant(sa.Float(), "sqlite")
 COST = sa.Numeric(14, 6).with_variant(sa.Float(), "sqlite")
 LOCAL_HOSTS = {None, "", "localhost", "127.0.0.1", "::1"}
 LOCK_ID = 7_251_001  # arbitrary, identifies this application's PostgreSQL advisory lock
@@ -45,9 +47,29 @@ purchase_orders_t = sa.Table(
     sa.Column("amount_before_tax", MONEY, nullable=False),
     sa.Column("status", sa.Text, nullable=False),
     sa.Column("currency", sa.Text, nullable=False),
+    sa.Column("receipt_required", sa.Text, nullable=False, server_default="yes"),
     sa.Column("source", sa.Text),  # file it came from
     sa.CheckConstraint("amount_before_tax > 0"),
     sa.CheckConstraint("status = 'TO_CONFIRM' OR vendor_id IS NOT NULL"),
+)
+po_lines_t = sa.Table(
+    "po_lines", meta,
+    sa.Column("po_number", sa.Text, sa.ForeignKey("purchase_orders.po_number"), primary_key=True),
+    sa.Column("line_no", sa.Integer, primary_key=True, autoincrement=False),
+    sa.Column("description", sa.Text, nullable=False),
+    sa.Column("quantity", QUANTITY, nullable=False),
+    sa.Column("unit_price", QUANTITY, nullable=False),
+)
+receipts_t = sa.Table(
+    "receipts", meta,
+    sa.Column("receipt_number", sa.Text, primary_key=True),
+    sa.Column("po_number", sa.Text, primary_key=True),
+    sa.Column("line_no", sa.Integer, primary_key=True, autoincrement=False),
+    sa.Column("quantity", QUANTITY, nullable=False),
+    sa.Column("received_on", sa.Text),
+    sa.Column("source", sa.Text),
+    sa.ForeignKeyConstraint(["po_number", "line_no"], ["po_lines.po_number", "po_lines.line_no"]),
+    sa.CheckConstraint("quantity > 0"),
 )
 transactions_t = sa.Table(
     "transactions", meta,
@@ -78,6 +100,13 @@ invoices_t = sa.Table(
     sa.Column("status", sa.Text, nullable=False),
     sa.Column("issues_json", sa.Text, nullable=False),
     sa.Column("data_json", sa.Text, nullable=False),
+)
+invoice_lines_t = sa.Table(  # which order line each approved unit was billed on
+    "invoice_lines", meta,
+    sa.Column("transaction_id", sa.Integer, sa.ForeignKey("invoices.transaction_id"), primary_key=True),
+    sa.Column("position", sa.Integer, primary_key=True, autoincrement=False),
+    sa.Column("po_number", sa.Text, nullable=False), sa.Column("line_no", sa.Integer, nullable=False),
+    sa.Column("quantity", QUANTITY, nullable=False),
 )
 _live = sa.text("status <> 'REJECTED'")
 sa.Index("uq_live_invoice", invoices_t.c.vendor_key, invoices_t.c.invoice_key, unique=True,
@@ -215,6 +244,36 @@ class Store:
         r = {k: v for k, v in rows[0].items() if k != "source"}
         return PurchaseOrder(**{**r, "amount_before_tax": cents(r["amount_before_tax"])})
 
+    def order_lines(self, po_number: str) -> list[OrderLine]:
+        """Lines of a purchase order with the quantities received and already billed."""
+        rows = self.query("""
+            SELECT l.line_no, l.description, l.quantity, l.unit_price,
+                   (SELECT SUM(r.quantity) FROM receipts r
+                    WHERE r.po_number = l.po_number AND r.line_no = l.line_no) AS received,
+                   (SELECT SUM(b.quantity) FROM invoice_lines b JOIN invoices i ON i.transaction_id = b.transaction_id
+                    WHERE b.po_number = l.po_number AND b.line_no = l.line_no AND i.status = 'APPROVED') AS billed
+            FROM po_lines l WHERE l.po_number = :po ORDER BY l.line_no""", po=po_number)
+        return [OrderLine(r["line_no"], r["description"], *(units(r[k]) for k in (
+            "quantity", "unit_price", "received", "billed"))) for r in rows]
+
+    def save_order(self, header: dict, lines: list[dict], update: bool = False) -> str:
+        """Insert or compare a purchase order and its lines as one record."""
+        with self.transaction() as c:
+            old = [(x.line_no, x.description, x.quantity, x.unit_price) for x in self.order_lines(header["po_number"])]
+            new = [(x["line_no"], x["description"], units(x["quantity"]), units(x["unit_price"])) for x in lines]
+            outcome = self.upsert(purchase_orders_t, header, update)
+            if outcome == "conflict" or (outcome == "unchanged" and old == new):
+                return outcome
+            if outcome == "unchanged" and not update:
+                return "conflict"
+            if old != new:
+                if old and self.query("SELECT 1 AS x FROM receipts WHERE po_number = :po", po=header["po_number"]):
+                    raise ValueError("goods already received on this order: its lines cannot be replaced")
+                c.execute(po_lines_t.delete().where(po_lines_t.c.po_number == header["po_number"]))
+                if lines:
+                    c.execute(po_lines_t.insert(), [{"po_number": header["po_number"], **x} for x in lines])
+            return "created" if outcome == "created" else "updated"
+
     def upsert(self, table: sa.Table, values: dict, update: bool = False) -> str:
         """Insert a row: created | unchanged | conflict (same key, other content) | updated."""
         key = [c for c in table.primary_key.columns]
@@ -284,17 +343,27 @@ class Store:
             if invoice_row:
                 r = {k: _clean(v) for k, v in invoice_row.items()}
                 issues, data, gst = r.pop("issues"), r.pop("data"), r.pop("vendor_gst_number", None)
+                lines = r.pop("lines", [])
                 r["po_number"] = (r["po_number"] or "").strip().upper() or None
                 c.execute(invoices_t.insert().values(
                     transaction_id=tx_id, invoice_key=invoice_key(r["invoice_number"]),
                     vendor_key=vendor_key(r["vendor_id"], r["vendor_name"], gst),
                     issues_json=json.dumps(issues, ensure_ascii=False),
                     data_json=json.dumps(data, ensure_ascii=False), **r))
+                if lines:
+                    c.execute(invoice_lines_t.insert(), [
+                        {"transaction_id": tx_id, "position": n, "po_number": r["po_number"], "line_no": line_no,
+                         "quantity": qty} for n, (line_no, qty) in enumerate(lines)])
             return tx_id
 
 
 def cents(value) -> Decimal:
     return Decimal(str(value or 0)).quantize(Decimal("0.01"))
+
+
+def units(value) -> Decimal:
+    """Quantities and unit prices keep 4 decimals (0.62 $ per flyer, 2.5 hours...)."""
+    return Decimal(str(value or 0)).quantize(Decimal("0.0001"))
 
 
 def _clean(value):
@@ -304,5 +373,5 @@ def _clean(value):
 
 def _same(old, new) -> bool:
     if isinstance(new, Decimal):
-        return old is not None and cents(old) == cents(new)
+        return old is not None and units(old) == units(new)
     return (old or None) == (new or None)
