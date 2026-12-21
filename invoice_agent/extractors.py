@@ -43,10 +43,15 @@ class ExtractionResult:
 
     @property
     def cost_usd(self) -> float | None:
-        price = config.PRICING_USD_PER_MTOK.get(self.model)
-        if price is None:
-            return None
-        return round(self.input_tokens / 1e6 * price[0] + self.output_tokens / 1e6 * price[1], 6)
+        return estimate_cost(self.model, self.input_tokens, self.output_tokens)
+
+
+def estimate_cost(model: str, input_tokens: int, output_tokens: int) -> float | None:
+    """USD cost from the price table; None if the model's price is unknown (no made-up cost)."""
+    price = config.PRICING_USD_PER_MTOK.get(model)
+    if price is None:
+        return None
+    return round(input_tokens / 1e6 * price[0] + output_tokens / 1e6 * price[1], 6)
 
 
 def inline_schema(model_cls) -> dict:
@@ -117,6 +122,17 @@ class BaseExtractor:
             api_attempts=api_attempts,
             schema_repairs=repairs,
         )
+
+    def call_raw(self, doc_path: Path, repair_errors: str | None = None):
+        """One LLM call (with retries/backoff) and NO schema parsing: the caller validates.
+
+        Used by the LangGraph version, where validation and repair are separate graph nodes.
+        Returns (raw_response, input_tokens, output_tokens, api_attempts, latency_ms).
+        """
+        self._mime = config.DOC_TYPES.get(Path(doc_path).suffix.lower(), "application/pdf")
+        self._api_seconds = 0.0
+        raw, tok_in, tok_out, attempts = self._call_with_retry(Path(doc_path).read_bytes(), repair_errors)
+        return raw, tok_in, tok_out, attempts, int(self._api_seconds * 1000)
 
     def _call_with_retry(self, pdf_bytes: bytes, repair_errors: str | None):
         prompt = USER_PROMPT if repair_errors is None else REPAIR_PROMPT.format(errors=repair_errors)
@@ -258,6 +274,10 @@ class MockExtractor(BaseExtractor):
     def extract(self, pdf_path):
         self._current = Path(pdf_path)
         return super().extract(pdf_path)
+
+    def call_raw(self, doc_path, repair_errors=None):
+        self._current = Path(doc_path)
+        return super().call_raw(doc_path, repair_errors)
 
     def _throttle(self) -> None:
         return

@@ -12,6 +12,7 @@ from .extractors import BaseExtractor, ExtractionError
 from .matching import (
     PurchaseOrder,
     Vendor,
+    VendorMatch,
     check_purchase_order,
     check_vendor,
     load_purchase_orders,
@@ -19,6 +20,7 @@ from .matching import (
     match_vendor,
 )
 from .prompts import PROMPT_VERSION
+from .schema import Invoice
 from .storage import Store
 from .validation import CRITICAL, ERROR, Issue, validate_invoice
 
@@ -45,15 +47,7 @@ class Pipeline:
 
     def process(self, pdf_path: Path) -> dict:
         pdf_path = Path(pdf_path)
-        tx = {
-            "file_name": pdf_path.name,
-            "file_sha256": hashlib.sha256(pdf_path.read_bytes()).hexdigest(),
-            "extractor": self.extractor.name,
-            "model": self.extractor.model,
-            "prompt_version": PROMPT_VERSION,
-            "input_tokens": 0, "output_tokens": 0, "cost_usd": None, "latency_ms": None,
-            "api_attempts": 0, "schema_repairs": 0, "status": FAILED, "error": None,
-        }
+        tx = self.new_tx(pdf_path)
 
         # 1. Extraction
         try:
@@ -70,29 +64,14 @@ class Pipeline:
                   latency_ms=ext.latency_ms, api_attempts=ext.api_attempts, schema_repairs=ext.schema_repairs)
         inv = ext.invoice
 
-        # 2. Deterministic validation + 3. matching
-        issues = validate_invoice(inv)
-        vm = match_vendor(inv, self.vendors)
-        issues += check_vendor(inv, vm)
-        issues += check_purchase_order(inv, vm.vendor, self.purchase_orders)
-
-        # 4. Duplicates (same vendor + invoice number)
+        # 2. Deterministic validation + 3. matching + 4. duplicates
+        issues, vm = self.check(inv)
         vendor_id = vm.vendor.vendor_id if vm.vendor else None
-        dup = self.store.find_duplicate(vendor_id, inv.invoice_number)
-        if dup:
-            issues.append(Issue("DUPLICATE", CRITICAL,
-                                f"Invoice {inv.invoice_number} already received ({dup['file_name']}, transaction {dup['id']})",
-                                "invoice_number"))
 
         # 5. Decision + logging
         status = decide(issues)
         tx["status"] = status
-        self.store.save(tx, {
-            "vendor_id": vendor_id, "vendor_name": inv.vendor_name, "invoice_number": inv.invoice_number,
-            "invoice_date": inv.invoice_date, "po_number": inv.po_number, "subtotal": inv.subtotal,
-            "total": inv.total, "status": status, "issues": [i.to_dict() for i in issues],
-            "data": inv.model_dump(),
-        })
+        self.store.save(tx, self.invoice_row(inv, vendor_id, status, [i.to_dict() for i in issues]))
 
         result = {
             "file": pdf_path.name,
@@ -106,6 +85,42 @@ class Pipeline:
         }
         self._write(pdf_path, result)
         return result
+
+    def new_tx(self, pdf_path: Path) -> dict:
+        """Log row for one document, before its outcome is known."""
+        return {
+            "file_name": pdf_path.name,
+            "file_sha256": hashlib.sha256(pdf_path.read_bytes()).hexdigest(),
+            "extractor": self.extractor.name,
+            "model": self.extractor.model,
+            "prompt_version": PROMPT_VERSION,
+            "input_tokens": 0, "output_tokens": 0, "cost_usd": None, "latency_ms": None,
+            "api_attempts": 0, "schema_repairs": 0, "status": FAILED, "error": None,
+        }
+
+    def check(self, inv: Invoice) -> tuple[list[Issue], VendorMatch]:
+        """Deterministic checks: business rules, vendor and PO matching, duplicates."""
+        issues = validate_invoice(inv)
+        vm = match_vendor(inv, self.vendors)
+        issues += check_vendor(inv, vm)
+        issues += check_purchase_order(inv, vm.vendor, self.purchase_orders)
+
+        # Duplicates (same vendor + invoice number)
+        vendor_id = vm.vendor.vendor_id if vm.vendor else None
+        dup = self.store.find_duplicate(vendor_id, inv.invoice_number)
+        if dup:
+            issues.append(Issue("DUPLICATE", CRITICAL,
+                                f"Invoice {inv.invoice_number} already received ({dup['file_name']}, transaction {dup['id']})",
+                                "invoice_number"))
+        return issues, vm
+
+    @staticmethod
+    def invoice_row(inv: Invoice, vendor_id: str | None, status: str, issues: list[dict]) -> dict:
+        return {
+            "vendor_id": vendor_id, "vendor_name": inv.vendor_name, "invoice_number": inv.invoice_number,
+            "invoice_date": inv.invoice_date, "po_number": inv.po_number, "subtotal": inv.subtotal,
+            "total": inv.total, "status": status, "issues": issues, "data": inv.model_dump(),
+        }
 
     def _write(self, pdf_path: Path, result: dict) -> None:
         self.results_dir.mkdir(parents=True, exist_ok=True)

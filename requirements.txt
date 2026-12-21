@@ -4,6 +4,9 @@ anthropic>=0.40
 rapidfuzz>=3.0
 python-dotenv>=1.0
 pytest>=8.0
+# LangGraph version (langgraph_agent/):
+langgraph>=1.2
+langgraph-checkpoint-sqlite>=3.1
 # Only needed to regenerate the test invoices:
 reportlab>=4.0
 pillow>=10.0

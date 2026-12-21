@@ -37,7 +37,7 @@ python -m invoice_agent process data/invoices --extractor gemini --reset
 python -m invoice_agent report                   # costs and statuses
 python -m invoice_agent eval --extractor gemini  # field-by-field accuracy
 
-pytest -q                                        # 29 tests, no network calls
+pytest -q                                        # 41 tests, no network calls
 ```
 
 ## Test invoices
@@ -70,6 +70,77 @@ To regenerate the invoices: `python scripts/generate_invoices.py`. The expected 
   - Thresholds: automatic match at 90 and above, needs confirmation between 75 and 90, unknown below.
 - **Explainable decisions.** CRITICAL means rejected, ERROR means review, warnings only means approved. Every issue has a code, a severity, a field and a message an accounts payable clerk can read.
 
+## LangGraph version (`langgraph_agent/`)
+
+The same agent, remodelled as a LangGraph state graph. **Nothing is rewritten**: the nodes call the existing extractor (retries/backoff), Pydantic schema, business rules, matching, duplicate check and SQLite log. LangGraph only adds orchestration: shared state, conditional routing, a human-in-the-loop pause and a checkpointer to resume it.
+
+Diagram generated from the compiled graph (`python -m langgraph_agent mermaid`); dotted arrows are conditional edges:
+
+```mermaid
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	extraire(extraire)
+	valider(valider)
+	reparer(reparer)
+	signaler_humain(signaler_humain)
+	enregistrer(enregistrer)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> extraire;
+	extraire -.-> enregistrer;
+	extraire -.-> valider;
+	reparer -.-> enregistrer;
+	reparer -.-> valider;
+	signaler_humain --> enregistrer;
+	valider -.-> enregistrer;
+	valider -.-> reparer;
+	valider -.-> signaler_humain;
+	enregistrer --> __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
+```
+
+| Node | What it does | Existing code reused |
+|---|---|---|
+| `extraire` | One LLM call; 429/5xx retried inside the call, 401 fails at once | `BaseExtractor.call_raw` |
+| `valider` | Pydantic, then business rules + vendor/PO matching + duplicates, then decision | `Invoice`, `Pipeline.check`, `decide` |
+| `reparer` | Sends the Pydantic errors back to the LLM (max 2 times) | same repair prompt as the script |
+| `signaler_humain` | `interrupt()`: the graph pauses, state is checkpointed, resumes with `approuver` / `rejeter` | — |
+| `enregistrer` | Writes the transaction (tokens, cost, latency, prompt version, human decision) | `Store.save`, `Pipeline.new_tx` |
+
+Routing rule: a **malformed answer** (schema error) goes to `reparer`, because re-reading can fix a formatting mistake. A **doubtful invoice** (wrong QST, PO exceeded, unknown vendor) goes straight to `signaler_humain`: the LLM must never be asked to "fix" an invoice so that it passes the checks. A certain rejection (duplicate) is logged without a human.
+
+```bash
+python -m langgraph_agent traiter data/invoices/02_plomberie_st_hubert.pdf --extracteur mock   # pauses, prints the thread id
+python -m langgraph_agent reprendre <thread_id> approuver --extracteur mock                    # another process resumes it
+python -m langgraph_agent eval --extracteur gemini                                             # regression eval through the graph
+```
+
+**Results** (2026-11-25, `gemini-3.5-flash-lite`, prompt `extract-v1.1`, same 8 synthetic invoices as the baseline):
+
+| | Baseline (script) | Graph |
+|---|---|---|
+| Field accuracy (15 fields × 8 invoices) | 100 % | 100 % |
+| Statuses matching the scenarios | 8/8 | 8/8 (before human decision) |
+| Input / output tokens | 6,272 / 3,110 | 6,272 / 3,105 |
+| Cost (paid-tier prices) | US$0.009658 | US$0.009645 |
+| Schema repairs triggered | 0 | 0 |
+| Wall time | 86.4 s | 192.7 s |
+
+The wall time difference comes from Gemini returning 503 (overloaded) 8 times during the graph run, with backoff under a 5 requests/min throttle. It is not graph overhead: measured offline with the mock extractor, the graph adds about 1.5 ms per invoice. The repair branch was never triggered by Gemini on these clean synthetic invoices; it is covered by tests with a scripted LLM. 100 % on 8 synthetic invoices says nothing about real-world accuracy.
+
+### When LangGraph is worth it, and when a plain script is enough
+
+A plain script (`invoice_agent/pipeline.py`) is enough when the flow is linear, runs in one go and finishes in seconds. It is shorter, easier to debug and has no extra dependency. That was the case for this project before the human step.
+
+LangGraph earns its place when at least one of these is true:
+- **The flow pauses for a person** (approval, correction) and must resume later, possibly in another process or days later: the checkpointer gives that for free; a script would need its own state table and resume logic.
+- **Loops and branches multiply** (repair, re-extraction, escalation): routing functions are small, pure and unit-testable, and the graph can be drawn from the code.
+- **You need to replay or inspect a run step by step**: every node's state is checkpointed.
+- **Several agents or tools cooperate**, or nodes run in parallel.
+
+It is not worth it for one linear LLM call followed by checks, and it does not replace deterministic validation or evaluation: the graph only decides *what runs next*.
+
 ## Mapping to a Google Cloud deployment
 
 | Here | In production on GCP |
@@ -86,7 +157,7 @@ To regenerate the invoices: `python scripts/generate_invoices.py`. The expected 
 - No three-way match yet (purchase order ↔ receipt ↔ invoice), and no line-by-line check against the purchase order.
 - The model price table is maintained by hand.
 - Documents are processed one at a time. Higher volume would need batching and concurrency.
-- No human review interface yet for invoices that need review.
+- Human review is only a command-line pause/resume (LangGraph `interrupt`), not a real review interface.
 
 ## Layout
 
@@ -103,5 +174,6 @@ invoice_agent/
   cli.py          Command line
 data/             Invoices, expected results, vendors, purchase orders
 scripts/          Test invoice generation and live demo
-tests/            29 pytest tests (no network)
+langgraph_agent/  Same agent as a LangGraph graph (graphe.py) + example script (__main__.py)
+tests/            41 pytest tests (no network)
 ```
