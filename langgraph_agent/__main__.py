@@ -16,6 +16,7 @@ from langgraph.types import Command
 from invoice_agent import config
 from invoice_agent.evaluate import BASELINE, EVAL_DIR, find_regressions, run_eval
 from invoice_agent.extractors import ExtractionError, ExtractionResult, MockExtractor, get_extractor
+from invoice_agent.importing import import_path
 from invoice_agent.pipeline import Pipeline
 from invoice_agent.schema import Invoice
 from invoice_agent.storage import Store
@@ -24,9 +25,19 @@ from .graphe import construire_graphe
 
 
 def graphe_persistant(extracteur: str | None):
-    # SqliteSaver : l'état survit à l'arrêt du programme → on peut reprendre plus tard.
-    conn = sqlite3.connect(config.OUTPUT_DIR / "checkpoints.db", check_same_thread=False)
-    return construire_graphe(Pipeline(get_extractor(extracteur), Store()), SqliteSaver(conn))
+    # Checkpointer persistant : l'état survit à l'arrêt du programme → on peut reprendre plus tard.
+    store = Store()
+    if store.is_sqlite:
+        conn = sqlite3.connect(config.OUTPUT_DIR / "checkpoints.db", check_same_thread=False)
+        saver = SqliteSaver(conn)
+    else:  # même base que les factures : une pause peut être reprise depuis une autre machine
+        import psycopg
+        from langgraph.checkpoint.postgres import PostgresSaver
+
+        url = store.url.set(drivername="postgresql").render_as_string(hide_password=False)
+        saver = PostgresSaver(psycopg.connect(url, autocommit=True, row_factory=psycopg.rows.dict_row))
+        saver.setup()
+    return construire_graphe(Pipeline(get_extractor(extracteur), store), saver)
 
 
 def afficher(graphe, thread: str) -> None:
@@ -54,7 +65,8 @@ class ExtracteurViaGraphe:
     def __init__(self, extracteur: str | None):
         base = get_extractor(extracteur)
         self.name, self.model, self.statuts = f"langgraph+{base.name}", base.model, {}
-        journal = Store(Path(tempfile.mkdtemp()) / "eval.db")  # l'éval ne pollue pas output/
+        journal = Store(Path(tempfile.mkdtemp()) / "eval.db")  # l'éval ne pollue pas la vraie base
+        import_path(journal, config.DATA_DIR)
         self.graphe = construire_graphe(Pipeline(base, journal), InMemorySaver())
 
     def extract(self, doc: Path) -> ExtractionResult:
@@ -65,7 +77,7 @@ class ExtracteurViaGraphe:
         if not v.get("facture"):
             raise ExtractionError(v.get("erreur") or "JSON invalide après réparations")
         a = v.get("appels_llm", [])
-        return ExtractionResult(invoice=Invoice(**v["facture"]), model=self.model,
+        return ExtractionResult(data=Invoice(**v["facture"]), model=self.model,
                                 input_tokens=sum(x["entree"] for x in a), output_tokens=sum(x["sortie"] for x in a),
                                 latency_ms=sum(x["ms"] for x in a), api_attempts=sum(x["essais"] for x in a),
                                 schema_repairs=v.get("tentatives", 0))

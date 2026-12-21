@@ -1,17 +1,19 @@
 """L'agent de factures remodelé en graphe LangGraph.
 
 Rien n'est réécrit : les nœuds appellent le code existant (extracteur avec reprises/backoff,
-Pydantic, règles métier, appariement, doublons, journal SQLite). LangGraph ne fait que
+Pydantic, règles métier, appariement, doublons, journal en base). LangGraph ne fait que
 l'orchestration : état partagé, routage conditionnel, pause humaine, reprise.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import operator
 from pathlib import Path
 from typing import Annotated, Literal, Optional, TypedDict
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 from pydantic import ValidationError
@@ -54,12 +56,8 @@ def apres_validation(etat: EtatFacture) -> Literal["reparer", "signaler_humain",
     return "enregistrer"            # APPROVED, ou REJECTED certain (doublon) : pas besoin d'humain
 
 
-def apres_humain(etat: EtatFacture) -> Literal["reverifier", "enregistrer"]:
-    return "reverifier" if etat["statut"] == APPROVED else "enregistrer"
-
-
-def apres_reverification(etat: EtatFacture) -> Literal["signaler_humain", "enregistrer"]:
-    return "signaler_humain" if etat["statut"] == REVIEW else "enregistrer"
+def apres_enregistrement(etat: EtatFacture) -> Literal["signaler_humain", "__end__"]:
+    return "signaler_humain" if etat["statut"] == REVIEW else END  # rien n'a été enregistré : l'humain revoit
 
 
 def bloquants(problemes: list[dict]) -> list[dict]:
@@ -121,8 +119,23 @@ def construire_graphe(pipeline: Pipeline, checkpointer=None):
             else:
                 return {"decision_humaine": decision, "statut": APPROVED if decision == "approuver" else REJECTED}
 
-    def reverifier(etat: EtatFacture) -> dict:
-        # D'autres factures ont pu être approuvées pendant la pause (doublon, bon de commande consommé).
+    def enregistrer(etat: EtatFacture, config: RunnableConfig) -> dict:
+        # Une seule transaction exclusive : on refait les contrôles PUIS on enregistre. D'autres factures ont
+        # pu être approuvées depuis valider ou pendant la pause (doublon, bon de commande consommé).
+        fichier = Path(etat["fichier"])
+        thread = config.get("configurable", {}).get("thread_id")
+        run_id = f"{thread}:{hashlib.sha256(fichier.read_bytes()).hexdigest()}" if thread else None
+        with pipeline.store.transaction():
+            # Si le programme s'est arrêté juste après l'enregistrement, LangGraph relance ce nœud :
+            # sans ce test, la facture serait vue comme un doublon d'elle-même.
+            if run_id and (statut := pipeline.store.saved_status(run_id)):
+                return {"statut": statut}
+            etat = {**etat, **(refaire_controles(etat) if etat["statut"] == APPROVED else {})}
+            if etat["statut"] != REVIEW:
+                journaliser(etat, run_id)
+        return {k: etat.get(k) for k in ("statut", "problemes", "decision_humaine")}
+
+    def refaire_controles(etat: EtatFacture) -> dict:
         problemes = [p.to_dict() for p in pipeline.check(Invoice(**etat["facture"]))[0]]
         if any(p["severity"] == CRITICAL for p in problemes):
             return {"problemes": problemes, "statut": REJECTED}
@@ -131,33 +144,32 @@ def construire_graphe(pipeline: Pipeline, checkpointer=None):
             return {"problemes": problemes, "statut": REVIEW, "decision_humaine": None}
         return {}
 
-    def enregistrer(etat: EtatFacture) -> dict:
+    def journaliser(etat: EtatFacture, run_id: str | None) -> None:
         appels = etat.get("appels_llm", [])
         t_in, t_out = sum(a["entree"] for a in appels), sum(a["sortie"] for a in appels)
         tx = pipeline.new_tx(Path(etat["fichier"]))
         tx.update(status=etat["statut"], error=etat.get("erreur") or etat.get("erreurs_schema"),
+                  run_id=run_id,
                   input_tokens=t_in, output_tokens=t_out, cost_usd=estimate_cost(ext.model, t_in, t_out),
                   latency_ms=sum(a["ms"] for a in appels), api_attempts=sum(a["essais"] for a in appels),
                   schema_repairs=etat.get("tentatives", 0))
         ligne = None
         if etat.get("facture"):
-            problemes = list(etat.get("problemes", []))
+            problemes = list(etat.get("problemes") or [])
             if etat.get("decision_humaine"):  # trace d'audit : qui a tranché
                 problemes.append({"code": "HUMAN_DECISION", "severity": "INFO",
                                   "message": etat["decision_humaine"], "field": None})
             ligne = pipeline.invoice_row(Invoice(**etat["facture"]), etat.get("fournisseur_id"),
                                          etat["statut"], problemes)
         pipeline.store.save(tx, ligne)
-        return {}
 
     g = StateGraph(EtatFacture)
-    for noeud in (extraire, valider, reparer, signaler_humain, reverifier, enregistrer):
+    for noeud in (extraire, valider, reparer, signaler_humain, enregistrer):
         g.add_node(noeud.__name__, noeud)
     g.add_edge(START, "extraire")
     g.add_conditional_edges("extraire", apres_llm)
     g.add_conditional_edges("reparer", apres_llm)
     g.add_conditional_edges("valider", apres_validation)
-    g.add_conditional_edges("signaler_humain", apres_humain)
-    g.add_conditional_edges("reverifier", apres_reverification)
-    g.add_edge("enregistrer", END)
+    g.add_edge("signaler_humain", "enregistrer")
+    g.add_conditional_edges("enregistrer", apres_enregistrement)
     return g.compile(checkpointer=checkpointer)

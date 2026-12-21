@@ -1,123 +1,307 @@
-"""SQLite log: one row per processed document (model, prompt version, tokens, cost, latency) plus results.
+"""Database: reference data (vendors, purchase orders) and the log of every processed document.
 
-Stands in for BigQuery in a GCP deployment.
+Same code on SQLite (default, nothing to install) and PostgreSQL (DATABASE_URL). The decision about
+an invoice depends on the others (duplicates, amount left on a purchase order), so checks and saving
+run inside one exclusive transaction: see Store.transaction().
 """
 
 from __future__ import annotations
 
 import json
-import sqlite3
+import re
+import threading
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
+import sqlalchemy as sa
+
 from . import config
+from .matching import PurchaseOrder, Vendor, normalize_name
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS transactions (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    processed_at    TEXT NOT NULL DEFAULT (datetime('now')),
-    file_name       TEXT NOT NULL,
-    file_sha256     TEXT NOT NULL,
-    extractor       TEXT NOT NULL,
-    model           TEXT NOT NULL,
-    prompt_version  TEXT NOT NULL,
-    input_tokens    INTEGER DEFAULT 0,
-    output_tokens   INTEGER DEFAULT 0,
-    cost_usd        REAL,
-    latency_ms      INTEGER,
-    api_attempts    INTEGER,
-    schema_repairs  INTEGER,
-    status          TEXT NOT NULL,   -- APPROVED | NEEDS_REVIEW | REJECTED | FAILED
-    error           TEXT
-);
+MONEY = sa.Numeric(14, 2).with_variant(sa.Float(), "sqlite")
+COST = sa.Numeric(14, 6).with_variant(sa.Float(), "sqlite")
+LOCAL_HOSTS = {None, "", "localhost", "127.0.0.1", "::1"}
+LOCK_ID = 7_251_001  # arbitrary, identifies this application's PostgreSQL advisory lock
+PO_STATUSES = ("OPEN", "CLOSED", "TO_CONFIRM")
 
-CREATE TABLE IF NOT EXISTS invoices (
-    transaction_id  INTEGER PRIMARY KEY REFERENCES transactions(id),
-    vendor_id       TEXT,
-    vendor_name     TEXT,
-    invoice_number  TEXT,
-    invoice_date    TEXT,
-    po_number       TEXT,
-    subtotal        REAL,
-    total           REAL,
-    status          TEXT NOT NULL,
-    issues_json     TEXT NOT NULL,
-    data_json       TEXT NOT NULL
-);
+meta = sa.MetaData()
 
-CREATE INDEX IF NOT EXISTS idx_invoices_dup ON invoices(vendor_id, invoice_number);
+vendors_t = sa.Table(
+    "vendors", meta,
+    sa.Column("vendor_id", sa.Text, primary_key=True),
+    sa.Column("name", sa.Text, nullable=False),
+    sa.Column("gst_number", sa.Text),
+    sa.Column("qst_number", sa.Text),
+    sa.Column("province", sa.Text),
+    sa.Column("po_required", sa.Text, nullable=False, server_default="no"),
+)
+purchase_orders_t = sa.Table(
+    "purchase_orders", meta,
+    sa.Column("po_number", sa.Text, primary_key=True),  # trimmed, upper case
+    sa.Column("vendor_id", sa.Text, sa.ForeignKey("vendors.vendor_id")),  # empty only while TO_CONFIRM
+    sa.Column("amount_before_tax", MONEY, nullable=False),
+    sa.Column("status", sa.Text, nullable=False),
+    sa.Column("currency", sa.Text, nullable=False),
+    sa.Column("source", sa.Text),  # file it came from
+    sa.CheckConstraint("amount_before_tax > 0"),
+    sa.CheckConstraint("status = 'TO_CONFIRM' OR vendor_id IS NOT NULL"),
+)
+transactions_t = sa.Table(
+    "transactions", meta,
+    sa.Column("id", sa.Integer, primary_key=True),
+    sa.Column("run_id", sa.Text, unique=True),  # makes a resumed run safe to save twice
+    sa.Column("processed_at", sa.DateTime, nullable=False),  # UTC
+    sa.Column("file_name", sa.Text, nullable=False),
+    sa.Column("file_sha256", sa.Text, nullable=False),
+    sa.Column("extractor", sa.Text, nullable=False),
+    sa.Column("model", sa.Text, nullable=False),
+    sa.Column("prompt_version", sa.Text, nullable=False),
+    sa.Column("input_tokens", sa.Integer), sa.Column("output_tokens", sa.Integer),
+    sa.Column("cost_usd", COST), sa.Column("latency_ms", sa.Integer),
+    sa.Column("api_attempts", sa.Integer), sa.Column("schema_repairs", sa.Integer),
+    sa.Column("status", sa.Text, nullable=False),  # APPROVED | NEEDS_REVIEW | REJECTED | FAILED
+    sa.Column("error", sa.Text),
+)
+invoices_t = sa.Table(
+    "invoices", meta,
+    sa.Column("transaction_id", sa.Integer, sa.ForeignKey("transactions.id"), primary_key=True),
+    sa.Column("vendor_id", sa.Text),
+    sa.Column("vendor_key", sa.Text),   # vendor_id, or tax number / name of an unknown vendor
+    sa.Column("invoice_key", sa.Text),  # invoice number without case, spaces or punctuation
+    sa.Column("vendor_name", sa.Text), sa.Column("invoice_number", sa.Text), sa.Column("invoice_date", sa.Text),
+    sa.Column("po_number", sa.Text),    # trimmed, upper case
+    sa.Column("currency", sa.Text),
+    sa.Column("subtotal", MONEY), sa.Column("total", MONEY),
+    sa.Column("status", sa.Text, nullable=False),
+    sa.Column("issues_json", sa.Text, nullable=False),
+    sa.Column("data_json", sa.Text, nullable=False),
+)
+_live = sa.text("status <> 'REJECTED'")
+sa.Index("uq_live_invoice", invoices_t.c.vendor_key, invoices_t.c.invoice_key, unique=True,
+         sqlite_where=_live, postgresql_where=_live)
+sa.Index("ix_invoices_po", invoices_t.c.po_number)
 
-CREATE VIEW IF NOT EXISTS v_cost_by_model AS
-SELECT model, prompt_version,
-       COUNT(*)                         AS documents,
-       SUM(input_tokens)                AS input_tokens,
-       SUM(output_tokens)               AS output_tokens,
-       ROUND(SUM(cost_usd), 6)          AS cost_usd,
-       ROUND(AVG(cost_usd), 6)          AS cost_per_doc_usd,
-       CAST(AVG(latency_ms) AS INTEGER) AS avg_latency_ms
-FROM transactions GROUP BY model, prompt_version;
+VIEWS = {
+    "v_cost_by_model": """
+        SELECT model, prompt_version, COUNT(*) AS documents, SUM(input_tokens) AS input_tokens,
+               SUM(output_tokens) AS output_tokens, ROUND(SUM(cost_usd), 6) AS cost_usd,
+               ROUND(AVG(cost_usd), 6) AS cost_per_doc_usd, CAST(AVG(latency_ms) AS INTEGER) AS avg_latency_ms
+        FROM transactions GROUP BY model, prompt_version""",
+    "v_status_summary": """
+        SELECT status, COUNT(*) AS documents,
+               ROUND(100.0 * COUNT(*) / (SELECT COUNT(*) FROM transactions), 1) AS pct
+        FROM transactions GROUP BY status""",
+}
 
-CREATE VIEW IF NOT EXISTS v_status_summary AS
-SELECT status, COUNT(*) AS documents,
-       ROUND(100.0 * COUNT(*) / (SELECT COUNT(*) FROM transactions), 1) AS pct
-FROM transactions GROUP BY status;
-"""
+
+def normalize_url(url: str) -> str:
+    """Cloud providers give postgres:// or postgresql:// addresses; SQLAlchemy needs the driver name."""
+    return re.sub(r"^postgres(ql)?://", "postgresql+psycopg://", url)
+
+
+def invoice_key(invoice_number: str | None) -> str | None:
+    """'INV-001', 'inv 001' and 'INV001' are the same invoice."""
+    return re.sub(r"[\W_]", "", invoice_number or "").upper() or None
+
+
+def vendor_key(vendor_id: str | None, name: str | None, gst_number: str | None) -> str | None:
+    return vendor_id or (f"gst:{gst_number}" if gst_number else None) or (
+        f"name:{normalize_name(name)}" if name and normalize_name(name) else None)
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class Store:
-    def __init__(self, db_path: Path | None = None):
-        self.db_path = Path(db_path or config.DB_PATH)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(self.db_path)
-        self.conn.row_factory = sqlite3.Row
-        self.conn.executescript(SCHEMA)
+    def __init__(self, url: str | Path | None = None, create: bool = True):
+        url = url or config.DATABASE_URL or config.DB_PATH
+        self.url = sa.make_url(normalize_url(url) if isinstance(url, str) else f"sqlite:///{url}")
+        self.is_sqlite = self.url.get_backend_name() == "sqlite"
+        self._local = threading.local()  # connection of the transaction in progress, per thread
+        if self.is_sqlite:
+            in_memory = self.url.database in (None, "", ":memory:")
+            if not in_memory:
+                Path(self.url.database).parent.mkdir(parents=True, exist_ok=True)
+            self.engine = sa.create_engine(self.url, connect_args={"timeout": 60, "check_same_thread": False},
+                                           poolclass=sa.pool.StaticPool if in_memory else None)
+            sa.event.listen(self.engine, "connect", self._sqlite_connect)
+            # IMMEDIATE takes the write lock right away: two processes cannot check at the same time.
+            sa.event.listen(self.engine, "begin", lambda c: c.exec_driver_sql("BEGIN IMMEDIATE"))
+        else:
+            self.engine = sa.create_engine(self.url, pool_pre_ping=True)
+        if create:
+            self._create()
 
-    def find_duplicate(self, vendor_id: str | None, invoice_number: str | None) -> sqlite3.Row | None:
-        if not vendor_id or not invoice_number:
+    @staticmethod
+    def _sqlite_connect(dbapi_conn, _record):
+        dbapi_conn.isolation_level = None  # we send BEGIN ourselves
+        dbapi_conn.execute("PRAGMA foreign_keys = ON")
+
+    @property
+    def label(self) -> str:
+        """Address to display, password hidden."""
+        return self.url.render_as_string(hide_password=True)
+
+    def _create(self) -> None:
+        with self.transaction() as c:
+            existing = sa.inspect(c)
+            for t in meta.sorted_tables:
+                if existing.has_table(t.name):
+                    missing = {col.name for col in t.columns} - {col["name"] for col in existing.get_columns(t.name)}
+                    if missing:
+                        raise RuntimeError(f"Database {self.label} was created by an older version "
+                                           f"(no {t.name}.{sorted(missing)[0]}). For demo data, use --reset.")
+            meta.create_all(c)
+            for name, sql in VIEWS.items():
+                c.exec_driver_sql(f"CREATE VIEW IF NOT EXISTS {name} AS {sql}" if self.is_sqlite
+                                  else f"CREATE OR REPLACE VIEW {name} AS {sql}")
+
+    def reset(self) -> None:
+        """Erase everything. Refused on a remote database: only meant for local demos."""
+        if not self.is_sqlite and self.url.host not in LOCAL_HOSTS:
+            raise ValueError(f"--reset only works on a local database, not on {self.url.host}")
+        if self.is_sqlite and self.url.database not in (None, "", ":memory:"):
+            self.engine.dispose()
+            Path(self.url.database).unlink(missing_ok=True)
+        else:
+            with self.engine.begin() as c:
+                for name in VIEWS:
+                    c.exec_driver_sql(f"DROP VIEW IF EXISTS {name}")
+                meta.drop_all(c)
+        self._create()
+
+    def close(self) -> None:
+        self.engine.dispose()
+
+    @contextmanager
+    def transaction(self):
+        """Exclusive transaction: everything inside sees, and changes, a stable state. Can be nested."""
+        current = getattr(self._local, "conn", None)
+        if current is not None:
+            yield current
+            return
+        with self.engine.begin() as c:
+            if not self.is_sqlite:
+                c.execute(sa.select(sa.func.pg_advisory_xact_lock(LOCK_ID)))
+            self._local.conn = c
+            try:
+                yield c
+            finally:
+                self._local.conn = None
+
+    def _rows(self, stmt, params: dict | None = None):
+        current = getattr(self._local, "conn", None)
+        if current is not None:
+            return current.execute(stmt, params or {}).mappings().all()
+        with self.engine.connect() as c:
+            return c.execute(stmt, params or {}).mappings().all()
+
+    def query(self, sql: str, **params):
+        return self._rows(sa.text(sql), params)
+
+    # --- Reference data ---
+
+    def vendors(self) -> list[Vendor]:
+        return [Vendor(**r) for r in self._rows(sa.select(vendors_t).order_by(vendors_t.c.vendor_id))]
+
+    def purchase_order(self, po_number: str) -> PurchaseOrder | None:
+        rows = self._rows(sa.select(purchase_orders_t).where(purchase_orders_t.c.po_number == po_number))
+        if not rows:
             return None
-        return self.conn.execute(
-            """SELECT t.id, t.file_name, t.processed_at FROM invoices i JOIN transactions t ON t.id = i.transaction_id
-               WHERE i.vendor_id = ? AND UPPER(i.invoice_number) = UPPER(?) AND i.status != 'REJECTED'
-               ORDER BY t.id LIMIT 1""",
-            (vendor_id, invoice_number.strip()),
-        ).fetchone()
+        r = {k: v for k, v in rows[0].items() if k != "source"}
+        return PurchaseOrder(**{**r, "amount_before_tax": cents(r["amount_before_tax"])})
+
+    def upsert(self, table: sa.Table, values: dict, update: bool = False) -> str:
+        """Insert a row: created | unchanged | conflict (same key, other content) | updated."""
+        key = [c for c in table.primary_key.columns]
+        where = sa.and_(*(c == values[c.name] for c in key))
+        with self.transaction() as c:
+            old = self._rows(sa.select(table).where(where))
+            if not old:
+                c.execute(table.insert().values(**values))
+                return "created"
+            same = all(_same(old[0][k], v) for k, v in values.items() if k != "source")
+            if same:
+                return "unchanged"
+            if not update:
+                return "conflict"
+            c.execute(table.update().where(where).values(**values))
+            return "updated"
+
+    def confirm_purchase_order(self, po_number: str, vendor_id: str | None = None) -> None:
+        """A human checked a purchase order read from a document."""
+        with self.transaction() as c:
+            po = self.purchase_order(po_number)
+            if po is None or po.status != "TO_CONFIRM":
+                raise ValueError(f"{po_number}: no such purchase order waiting for confirmation")
+            vendor_id = vendor_id or po.vendor_id
+            if vendor_id not in {v.vendor_id for v in self.vendors()}:
+                raise ValueError(f"{po_number}: a known vendor is required (vendor_id)")
+            c.execute(purchase_orders_t.update().where(purchase_orders_t.c.po_number == po_number)
+                      .values(status="OPEN", vendor_id=vendor_id))
+
+    # --- Processed invoices ---
+
+    def find_duplicate(self, vendor_id: str | None, vendor_name: str | None, gst_number: str | None,
+                       invoice_number: str | None):
+        v, i = vendor_key(vendor_id, vendor_name, gst_number), invoice_key(invoice_number)
+        if not v or not i:
+            return None
+        rows = self.query("""SELECT t.id, t.file_name FROM invoices i JOIN transactions t ON t.id = i.transaction_id
+                             WHERE i.vendor_key = :v AND i.invoice_key = :i AND i.status <> 'REJECTED'""", v=v, i=i)
+        return rows[0] if rows else None
 
     def approved_on_po(self, po_number: str) -> Decimal:
-        """Subtotals already approved on a purchase order (po_number trimmed, upper case)."""
-        return self._sum("""SELECT SUM(subtotal) FROM invoices
-                            WHERE status = 'APPROVED' AND UPPER(TRIM(po_number)) = ?""", (po_number,))
+        """Subtotals already approved on a purchase order."""
+        return cents(self.query("""SELECT SUM(subtotal) AS s FROM invoices
+                                   WHERE status = 'APPROVED' AND po_number = :po""", po=po_number)[0]["s"])
 
     def approved_without_po(self, vendor_id: str, days: int) -> Decimal:
         """Subtotals approved without a purchase order for a vendor over the last days."""
-        return self._sum("""SELECT SUM(i.subtotal) FROM invoices i JOIN transactions t ON t.id = i.transaction_id
-                            WHERE i.status = 'APPROVED' AND i.vendor_id = ? AND TRIM(COALESCE(i.po_number, '')) = ''
-                              AND t.processed_at >= datetime('now', ?)""", (vendor_id, f"-{days} days"))
+        i, t = invoices_t.c, transactions_t.c
+        stmt = (sa.select(sa.func.sum(i.subtotal).label("s")).join_from(invoices_t, transactions_t)
+                .where(i.status == "APPROVED", i.vendor_id == vendor_id, i.po_number.is_(None),
+                       t.processed_at >= now_utc() - timedelta(days=days)))
+        return cents(self._rows(stmt)[0]["s"])
 
-    def _sum(self, sql: str, params: tuple) -> Decimal:
-        value = self.conn.execute(sql, params).fetchone()[0]
-        return Decimal(str(value or 0)).quantize(Decimal("0.01"))
+    def saved_status(self, run_id: str) -> str | None:
+        rows = self.query("SELECT status FROM transactions WHERE run_id = :r", r=run_id)
+        return rows[0]["status"] if rows else None
 
     def save(self, tx: dict, invoice_row: dict | None) -> int:
-        cur = self.conn.execute(
-            """INSERT INTO transactions (file_name, file_sha256, extractor, model, prompt_version, input_tokens,
-               output_tokens, cost_usd, latency_ms, api_attempts, schema_repairs, status, error)
-               VALUES (:file_name, :file_sha256, :extractor, :model, :prompt_version, :input_tokens, :output_tokens,
-               :cost_usd, :latency_ms, :api_attempts, :schema_repairs, :status, :error)""",
-            tx,
-        )
-        tx_id = cur.lastrowid
-        if invoice_row:
-            self.conn.execute(
-                """INSERT INTO invoices (transaction_id, vendor_id, vendor_name, invoice_number, invoice_date, po_number,
-                   subtotal, total, status, issues_json, data_json)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (tx_id, invoice_row["vendor_id"], invoice_row["vendor_name"], invoice_row["invoice_number"],
-                 invoice_row["invoice_date"], invoice_row["po_number"], invoice_row["subtotal"], invoice_row["total"],
-                 invoice_row["status"], json.dumps(invoice_row["issues"], ensure_ascii=False),
-                 json.dumps(invoice_row["data"], ensure_ascii=False)),
-            )
-        self.conn.commit()
-        return tx_id
+        """Log one document. Saving the same run_id again returns the first id and changes nothing."""
+        with self.transaction() as c:
+            if tx.get("run_id"):
+                done = self.query("SELECT id FROM transactions WHERE run_id = :r", r=tx["run_id"])
+                if done:
+                    return done[0]["id"]
+            tx_id = c.execute(transactions_t.insert().values(
+                processed_at=now_utc(), **{k: _clean(v) for k, v in tx.items()})).inserted_primary_key[0]
+            if invoice_row:
+                r = {k: _clean(v) for k, v in invoice_row.items()}
+                issues, data, gst = r.pop("issues"), r.pop("data"), r.pop("vendor_gst_number", None)
+                r["po_number"] = (r["po_number"] or "").strip().upper() or None
+                c.execute(invoices_t.insert().values(
+                    transaction_id=tx_id, invoice_key=invoice_key(r["invoice_number"]),
+                    vendor_key=vendor_key(r["vendor_id"], r["vendor_name"], gst),
+                    issues_json=json.dumps(issues, ensure_ascii=False),
+                    data_json=json.dumps(data, ensure_ascii=False), **r))
+            return tx_id
 
-    def query(self, sql: str) -> list[sqlite3.Row]:
-        return self.conn.execute(sql).fetchall()
+
+def cents(value) -> Decimal:
+    return Decimal(str(value or 0)).quantize(Decimal("0.01"))
+
+
+def _clean(value):
+    """PostgreSQL text cannot contain NUL characters."""
+    return value.replace("\x00", "") if isinstance(value, str) else value
+
+
+def _same(old, new) -> bool:
+    if isinstance(new, Decimal):
+        return old is not None and cents(old) == cents(new)
+    return (old or None) == (new or None)

@@ -1,14 +1,20 @@
+from decimal import Decimal
+
 from invoice_agent.matching import (
+    PurchaseOrder,
+    Vendor,
     check_purchase_order,
-    load_purchase_orders,
-    load_vendors,
     match_vendor,
     normalize_name,
 )
 from invoice_agent.schema import Invoice
 
-VENDORS = load_vendors()
-POS = load_purchase_orders()
+VENDORS = [
+    Vendor("V001", "Fournitures de bureau Laval inc.", "812345678RT0001", "1212345678TQ0001", "QC"),
+    Vendor("V002", "Plomberie Saint-Hubert inc.", "823456789RT0001", "1223456789TQ0001", "QC"),
+    Vendor("V003", "Imprimerie Rive-Nord ltée", "834567890RT0001", "1234567890TQ0001", "QC"),
+]
+PO = PurchaseOrder("PO-1001", "V001", Decimal("1500"), "OPEN")
 
 
 def inv(**kw) -> Invoice:
@@ -41,12 +47,13 @@ def test_unknown_vendor():
 
 
 def test_po_checks():
-    v1 = VENDORS[0]
-    assert check_purchase_order(inv(po_number="PO-1001", subtotal=1000.0), v1, POS) == []
-    assert check_purchase_order(inv(po_number="PO-1001", subtotal=1520.0), v1, POS) == []  # 2 % tolerance
-    codes = lambda **kw: {i.code for i in check_purchase_order(inv(**kw), v1, POS)}  # noqa: E731
+    def codes(po=PO, **kw):
+        return {i.code for i in check_purchase_order(inv(**kw), VENDORS[0], po)}
+    assert codes(po_number="PO-1001", subtotal=1000.0) == set()
+    assert codes(po_number="PO-1001", subtotal=1520.0) == set()  # 2 % tolerance
     assert codes(po_number="PO-1001", subtotal=1600.0) == {"PO_EXCEEDED"}
-    assert codes(po_number="PO-9999") == {"PO_UNKNOWN"}
-    assert codes(po_number=None) == {"PO_MISSING"}
-    assert "PO_OTHER_VENDOR" in codes(po_number="PO-1002", subtotal=10.0)
-    assert "PO_CLOSED" in codes(po_number="PO-1005", subtotal=10.0)
+    assert codes(None, po_number="PO-9999") == {"PO_UNKNOWN"}
+    assert codes(None, po_number=None) == {"PO_MISSING"}
+    assert codes(PurchaseOrder("P", "V002", Decimal(100), "OPEN"), po_number="P", subtotal=10.0) == {"PO_OTHER_VENDOR"}
+    assert codes(PurchaseOrder("P", "V001", Decimal(100), "CLOSED"), po_number="P", subtotal=10.0) == {"PO_CLOSED"}
+    assert codes(PurchaseOrder("P", None, Decimal(100), "TO_CONFIRM"), po_number="P", subtotal=9.0) == {"PO_CLOSED"}

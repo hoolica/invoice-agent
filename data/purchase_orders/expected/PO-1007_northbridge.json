@@ -1,0 +1,23 @@
+{
+  "po_number": "PO-1007",
+  "vendor_name": "Northbridge Industrial Supply Ltd.",
+  "vendor_gst_number": null,
+  "order_date": "2026-10-21",
+  "currency": "CAD",
+  "lines": [
+    {
+      "description": "Safety helmets, class E",
+      "quantity": 25,
+      "unit_price": 31.8,
+      "amount": 795.0
+    },
+    {
+      "description": "First aid kit, 50 people",
+      "quantity": 4,
+      "unit_price": 142.5,
+      "amount": 570.0
+    }
+  ],
+  "subtotal": 1365.0,
+  "extraction_notes": []
+}

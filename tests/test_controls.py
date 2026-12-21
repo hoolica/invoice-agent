@@ -1,6 +1,7 @@
 """Controls that must never let a doubtful invoice through by default (no network)."""
 
 import json
+from datetime import timedelta
 
 import pytest
 
@@ -8,15 +9,15 @@ from invoice_agent import config
 from invoice_agent.extractors import MockExtractor
 from invoice_agent.pipeline import APPROVED, REVIEW, Pipeline, decide
 from invoice_agent.schema import Invoice
-from invoice_agent.storage import Store
+from invoice_agent.storage import now_utc, transactions_t, vendors_t
 
 BASE = json.loads((config.DATA_DIR / "expected" / "01_fournitures_laval.json").read_text(encoding="utf-8"))
 ANY_FILE = config.DATA_DIR / "invoices" / "01_fournitures_laval.pdf"
 
 
 @pytest.fixture
-def pipeline(tmp_path):
-    return Pipeline(MockExtractor(), Store(tmp_path / "t.db"), results_dir=tmp_path / "results")
+def pipeline(store):
+    return Pipeline(MockExtractor(), store, write_results=False)
 
 
 def invoice(**changes) -> Invoice:
@@ -128,8 +129,9 @@ def test_no_po_limit_applies_to_the_vendor_total(pipeline):
 @pytest.mark.parametrize("days_ago, expected", [(29, REVIEW), (31, APPROVED)])
 def test_no_po_total_covers_the_last_30_days(pipeline, days_ago, expected):
     tx = record(pipeline, invoice(invoice_number="A-1", po_number=None, **amounts(400.0)))
-    pipeline.store.conn.execute("UPDATE transactions SET processed_at = datetime('now', ?) WHERE id = ?",
-                                (f"-{days_ago} days", tx))
+    with pipeline.store.transaction() as c:
+        c.execute(transactions_t.update().where(transactions_t.c.id == tx)
+                  .values(processed_at=now_utc() - timedelta(days=days_ago)))
     assert check(pipeline, invoice(invoice_number="A-2", po_number=None, **amounts(400.0)))[0] == expected
 
 
@@ -141,7 +143,8 @@ def test_no_po_total_ignores_other_vendors_and_invoices_with_po(pipeline):
 
 
 def test_no_po_for_a_vendor_that_requires_one_needs_review(pipeline):
-    pipeline.vendors[0].po_required = "yes"
+    with pipeline.store.transaction() as c:
+        c.execute(vendors_t.update().where(vendors_t.c.vendor_id == "V001").values(po_required="yes"))
     assert check(pipeline, invoice(po_number=None, **amounts(100.0))) == (REVIEW, {"PO_MISSING"})
 
 

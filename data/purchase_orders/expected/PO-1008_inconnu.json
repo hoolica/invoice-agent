@@ -1,0 +1,17 @@
+{
+  "po_number": "PO-1008",
+  "vendor_name": "Mobilier Boréal enr.",
+  "vendor_gst_number": null,
+  "order_date": "2026-10-22",
+  "currency": "CAD",
+  "lines": [
+    {
+      "description": "Table de réunion",
+      "quantity": 1,
+      "unit_price": 1240.0,
+      "amount": 1240.0
+    }
+  ],
+  "subtotal": 1240.0,
+  "extraction_notes": []
+}

@@ -1,0 +1,23 @@
+{
+  "po_number": "PO-1006",
+  "vendor_name": "Fournitures de bureau Laval inc.",
+  "vendor_gst_number": "812345678RT0001",
+  "order_date": "2026-10-20",
+  "currency": "CAD",
+  "lines": [
+    {
+      "description": "Papier recyclé 8½ x 11, caisse",
+      "quantity": 40,
+      "unit_price": 9.25,
+      "amount": 370.0
+    },
+    {
+      "description": "Classeur 4 tiroirs",
+      "quantity": 2,
+      "unit_price": 310.0,
+      "amount": 620.0
+    }
+  ],
+  "subtotal": 990.0,
+  "extraction_notes": []
+}

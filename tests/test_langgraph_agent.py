@@ -1,6 +1,7 @@
 """Routage du graphe LangGraph, avec un LLM simulé (aucun appel réseau)."""
 
 import json
+from contextlib import contextmanager
 
 import pytest
 
@@ -13,7 +14,6 @@ from invoice_agent import config  # noqa: E402
 from invoice_agent.extractors import BaseExtractor, MockExtractor  # noqa: E402
 from invoice_agent.pipeline import Pipeline  # noqa: E402
 from invoice_agent.schema import Invoice  # noqa: E402
-from invoice_agent.storage import Store  # noqa: E402
 from langgraph_agent.graphe import apres_validation, construire_graphe  # noqa: E402
 
 INVOICES = config.DATA_DIR / "invoices"
@@ -44,16 +44,11 @@ class LLMScripte(BaseExtractor):
         return isinstance(exc, Transient)
 
 
-@pytest.fixture(autouse=True)
-def no_sleep(monkeypatch):
-    monkeypatch.setattr("invoice_agent.extractors.time.sleep", lambda s: None)
-
-
 @pytest.fixture
-def lancer(tmp_path):
+def lancer(store):
     """Construit un graphe (checkpointer mémoire, journal jetable) et l'exécute sur un fichier."""
     def run(extracteur, fichier=FACTURE_01, thread="t1"):
-        pipeline = Pipeline(extractor=extracteur, store=Store(tmp_path / "t.db"))
+        pipeline = Pipeline(extractor=extracteur, store=store)
         graphe = construire_graphe(pipeline, InMemorySaver())
         cfg = {"configurable": {"thread_id": thread}}
         graphe.invoke({"fichier": str(fichier)}, cfg)
@@ -132,10 +127,10 @@ def test_fonction_de_routage(etat, attendu):
     assert apres_validation(etat) == attendu
 
 
-def test_memes_statuts_que_la_version_script(lancer, tmp_path):
+def test_memes_statuts_que_la_version_script(store):
     """Parité : avant décision humaine, le graphe donne le statut prévu par chaque scénario."""
     scenarios = json.loads((config.DATA_DIR / "scenarios.json").read_text(encoding="utf-8"))
-    pipeline = Pipeline(extractor=MockExtractor(), store=Store(tmp_path / "p.db"))
+    pipeline = Pipeline(extractor=MockExtractor(), store=store)
     graphe = construire_graphe(pipeline, InMemorySaver())
     for sc in scenarios:  # l'ordre compte : 06 est le doublon de 01
         cfg = {"configurable": {"thread_id": sc["file"]}}
@@ -149,9 +144,9 @@ FACTURE_02 = str(INVOICES / "02_plomberie_st_hubert.pdf")
 
 
 @pytest.fixture
-def deux_en_attente(tmp_path):
+def deux_en_attente(store):
     """La même facture douteuse arrive deux fois ; les deux exemplaires attendent un humain."""
-    pipeline = Pipeline(extractor=MockExtractor(), store=Store(tmp_path / "t.db"))
+    pipeline = Pipeline(extractor=MockExtractor(), store=store)
     graphe = construire_graphe(pipeline, InMemorySaver())
     cfgs = [{"configurable": {"thread_id": t}} for t in "ab"]
     for cfg in cfgs:
@@ -208,3 +203,27 @@ def test_decision_inconnue_est_redemandee(lancer):
     assert "aprouver" in etat.tasks[0].interrupts[0].value["refus"]
     graphe.invoke(Command(resume="approuver"), cfg)
     assert graphe.get_state(cfg).values["statut"] == "APPROVED"
+
+
+def test_arret_brutal_juste_apres_l_enregistrement(store, monkeypatch):
+    """La base a enregistré, mais LangGraph n'a pas eu le temps de le savoir : il relance le nœud."""
+    pipeline = Pipeline(extractor=MockExtractor(), store=store)
+    graphe = construire_graphe(pipeline, InMemorySaver())
+    cfg = {"configurable": {"thread_id": "t"}}
+    vraie, pannes = store.transaction, ["une seule fois"]
+
+    @contextmanager
+    def transaction_puis_panne():
+        with vraie() as c:
+            yield c
+        dehors = getattr(store._local, "conn", None) is None  # la transaction complète est bien terminée
+        if pannes and dehors and store.query("SELECT 1 FROM transactions"):
+            pannes.pop()
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(store, "transaction", transaction_puis_panne)
+    with pytest.raises(KeyboardInterrupt):
+        graphe.invoke({"fichier": FACTURE_01}, cfg)
+    graphe.invoke(None, cfg)                                 # reprise après la panne
+    assert graphe.get_state(cfg).values["statut"] == "APPROVED"
+    assert [r["status"] for r in store.query("SELECT status FROM transactions")] == ["APPROVED"]

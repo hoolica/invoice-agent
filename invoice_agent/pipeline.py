@@ -4,20 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 
 from . import config
 from .extractors import BaseExtractor, ExtractionError
 from .matching import (
-    PurchaseOrder,
     Vendor,
     VendorMatch,
     check_purchase_order,
     check_vendor,
-    load_purchase_orders,
-    load_vendors,
     match_vendor,
     normalize_po,
 )
@@ -43,9 +40,8 @@ def decide(issues: list[Issue]) -> str:
 class Pipeline:
     extractor: BaseExtractor
     store: Store
-    vendors: list[Vendor] = field(default_factory=load_vendors)
-    purchase_orders: dict[str, PurchaseOrder] = field(default_factory=load_purchase_orders)
     results_dir: Path = config.OUTPUT_DIR / "results"
+    write_results: bool = True
 
     def process(self, pdf_path: Path) -> dict:
         pdf_path = Path(pdf_path)
@@ -66,14 +62,14 @@ class Pipeline:
                   latency_ms=ext.latency_ms, api_attempts=ext.api_attempts, schema_repairs=ext.schema_repairs)
         inv = ext.invoice
 
-        # 2. Deterministic validation + 3. matching + 4. duplicates
-        issues, vm = self.check(inv)
-        vendor_id = vm.vendor.vendor_id if vm.vendor else None
-
-        # 5. Decision + logging
-        status = decide(issues)
-        tx["status"] = status
-        self.store.save(tx, self.invoice_row(inv, vendor_id, status, [i.to_dict() for i in issues]))
+        # 2. Validation, matching, duplicates, decision and logging. One exclusive transaction: another
+        # process cannot approve a copy, or use up the purchase order, between our check and our save.
+        with self.store.transaction():
+            issues, vm = self.check(inv)
+            vendor_id = vm.vendor.vendor_id if vm.vendor else None
+            status = decide(issues)
+            tx["status"] = status
+            self.store.save(tx, self.invoice_row(inv, vendor_id, status, [i.to_dict() for i in issues]))
 
         result = {
             "file": pdf_path.name,
@@ -103,13 +99,14 @@ class Pipeline:
     def check(self, inv: Invoice) -> tuple[list[Issue], VendorMatch]:
         """Deterministic checks: business rules, vendor and PO matching, duplicates."""
         issues = validate_invoice(inv)
-        vm = match_vendor(inv, self.vendors)
+        vm = match_vendor(inv, self.store.vendors())
         issues += check_vendor(inv, vm)
-        issues += check_purchase_order(inv, vm.vendor, self.purchase_orders, self._already_billed(inv, vm.vendor))
+        issues += check_purchase_order(inv, vm.vendor, self.store.purchase_order(normalize_po(inv.po_number) or ""),
+                                       self._already_billed(inv, vm.vendor))
 
         # Duplicates (same vendor + invoice number)
         vendor_id = vm.vendor.vendor_id if vm.vendor else None
-        dup = self.store.find_duplicate(vendor_id, inv.invoice_number)
+        dup = self.store.find_duplicate(vendor_id, inv.vendor_name, inv.vendor_gst_number, inv.invoice_number)
         if dup:
             issues.append(Issue("DUPLICATE", CRITICAL,
                                 f"Invoice {inv.invoice_number} already received ({dup['file_name']}, transaction {dup['id']})",
@@ -128,12 +125,15 @@ class Pipeline:
     @staticmethod
     def invoice_row(inv: Invoice, vendor_id: str | None, status: str, issues: list[dict]) -> dict:
         return {
-            "vendor_id": vendor_id, "vendor_name": inv.vendor_name, "invoice_number": inv.invoice_number,
+            "vendor_id": vendor_id, "vendor_name": inv.vendor_name, "vendor_gst_number": inv.vendor_gst_number,
+            "currency": inv.currency, "invoice_number": inv.invoice_number,
             "invoice_date": inv.invoice_date, "po_number": inv.po_number, "subtotal": inv.subtotal,
             "total": inv.total, "status": status, "issues": issues, "data": inv.model_dump(),
         }
 
     def _write(self, pdf_path: Path, result: dict) -> None:
+        if not self.write_results:
+            return
         self.results_dir.mkdir(parents=True, exist_ok=True)
         (self.results_dir / f"{pdf_path.stem}.json").write_text(
             json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")

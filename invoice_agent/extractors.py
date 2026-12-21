@@ -18,8 +18,23 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from . import config
-from .prompts import REPAIR_PROMPT, SYSTEM_PROMPT, USER_PROMPT
-from .schema import Invoice
+from .prompts import PO_SYSTEM_PROMPT, PO_USER_PROMPT, REPAIR_PROMPT, SYSTEM_PROMPT, USER_PROMPT
+from .schema import Invoice, PurchaseOrderDoc
+
+
+@dataclass(frozen=True)
+class DocKind:
+    """What to read: the schema of the answer and the instructions for this type of document."""
+    model: type
+    system_prompt: str
+    user_prompt: str
+    tool_name: str
+    expected_dir: Path  # reference answers, used by the mock extractor
+
+
+INVOICE = DocKind(Invoice, SYSTEM_PROMPT, USER_PROMPT, "record_invoice", config.DATA_DIR / "expected")
+PURCHASE_ORDER = DocKind(PurchaseOrderDoc, PO_SYSTEM_PROMPT, PO_USER_PROMPT, "record_purchase_order",
+                         config.DATA_DIR / "purchase_orders" / "expected")
 
 
 class ExtractionError(Exception):
@@ -32,7 +47,7 @@ class ExtractionError(Exception):
 
 @dataclass
 class ExtractionResult:
-    invoice: Invoice
+    data: Invoice | PurchaseOrderDoc
     model: str
     input_tokens: int = 0
     output_tokens: int = 0
@@ -40,6 +55,10 @@ class ExtractionResult:
     api_attempts: int = 0
     schema_repairs: int = 0
     warnings: list[str] = field(default_factory=list)
+
+    @property
+    def invoice(self) -> Invoice:
+        return self.data
 
     @property
     def cost_usd(self) -> float | None:
@@ -91,8 +110,10 @@ def short_error(exc: Exception) -> str:
 class BaseExtractor:
     name = "base"
     model = "base"
+    _kind = INVOICE
 
-    def extract(self, pdf_path: Path) -> ExtractionResult:
+    def extract(self, pdf_path: Path, kind: DocKind = INVOICE) -> ExtractionResult:
+        self._kind = kind
         pdf_bytes = Path(pdf_path).read_bytes()
         self._mime = config.DOC_TYPES.get(Path(pdf_path).suffix.lower(), "application/pdf")
         total_in = total_out = api_attempts = repairs = 0
@@ -105,7 +126,7 @@ class BaseExtractor:
             total_out += tok_out
             api_attempts += attempts
             try:
-                invoice = Invoice.model_validate(json.loads(raw) if isinstance(raw, str) else raw)
+                data = kind.model.model_validate(json.loads(raw) if isinstance(raw, str) else raw)
                 break
             except (json.JSONDecodeError, ValidationError) as exc:
                 if repairs >= config.MAX_SCHEMA_REPAIRS:
@@ -114,7 +135,7 @@ class BaseExtractor:
                 repair_errors = str(exc)[:2000]
 
         return ExtractionResult(
-            invoice=invoice,
+            data=data,
             model=self.model,
             input_tokens=total_in,
             output_tokens=total_out,
@@ -129,13 +150,14 @@ class BaseExtractor:
         Used by the LangGraph version, where validation and repair are separate graph nodes.
         Returns (raw_response, input_tokens, output_tokens, api_attempts, latency_ms).
         """
+        self._kind = INVOICE
         self._mime = config.DOC_TYPES.get(Path(doc_path).suffix.lower(), "application/pdf")
         self._api_seconds = 0.0
         raw, tok_in, tok_out, attempts = self._call_with_retry(Path(doc_path).read_bytes(), repair_errors)
         return raw, tok_in, tok_out, attempts, int(self._api_seconds * 1000)
 
     def _call_with_retry(self, pdf_bytes: bytes, repair_errors: str | None):
-        prompt = USER_PROMPT if repair_errors is None else REPAIR_PROMPT.format(errors=repair_errors)
+        prompt = self._kind.user_prompt if repair_errors is None else REPAIR_PROMPT.format(errors=repair_errors)
         for attempt in range(1, config.MAX_API_RETRIES + 1):
             self._throttle()
             t0 = time.perf_counter()
@@ -187,7 +209,6 @@ class GeminiExtractor(BaseExtractor):
 
         self.model = model or config.GEMINI_MODEL
         self.client = genai.Client()  # reads GEMINI_API_KEY
-        self.schema = inline_schema(Invoice)
 
     def _call(self, pdf_bytes, prompt):
         from google.genai import types
@@ -196,10 +217,10 @@ class GeminiExtractor(BaseExtractor):
             model=self.model,
             contents=[types.Part.from_bytes(data=pdf_bytes, mime_type=getattr(self, "_mime", "application/pdf")), prompt],
             config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_PROMPT,
+                system_instruction=self._kind.system_prompt,
                 temperature=0,
                 response_mime_type="application/json",
-                response_json_schema=self.schema,
+                response_json_schema=inline_schema(self._kind.model),
             ),
         )
         u = resp.usage_metadata
@@ -224,19 +245,16 @@ class ClaudeExtractor(BaseExtractor):
 
         self.model = model or config.CLAUDE_MODEL
         self.client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY
-        self.tool = {
-            "name": "record_invoice",
-            "description": "Record the data extracted from the invoice.",
-            "input_schema": inline_schema(Invoice),
-        }
 
     def _call(self, pdf_bytes, prompt):
+        tool = {"name": self._kind.tool_name, "description": "Record the data read from the document.",
+                "input_schema": inline_schema(self._kind.model)}
         msg = self.client.messages.create(
             model=self.model,
             max_tokens=4096,
-            system=SYSTEM_PROMPT,
-            tools=[self.tool],
-            tool_choice={"type": "tool", "name": "record_invoice"},  # forces structured output
+            system=self._kind.system_prompt,
+            tools=[tool],
+            tool_choice={"type": "tool", "name": self._kind.tool_name},  # forces structured output
             messages=[{
                 "role": "user",
                 "content": [
@@ -268,12 +286,12 @@ class MockExtractor(BaseExtractor):
     model = "mock"
 
     def __init__(self, expected_dir: Path | None = None):
-        self.expected_dir = expected_dir or (config.DATA_DIR / "expected")
+        self.expected_dir = expected_dir
         self._current: Path | None = None
 
-    def extract(self, pdf_path):
+    def extract(self, pdf_path, kind=INVOICE):
         self._current = Path(pdf_path)
-        return super().extract(pdf_path)
+        return super().extract(pdf_path, kind)
 
     def call_raw(self, doc_path, repair_errors=None):
         self._current = Path(doc_path)
@@ -283,7 +301,7 @@ class MockExtractor(BaseExtractor):
         return
 
     def _call(self, pdf_bytes, prompt):
-        expected = self.expected_dir / f"{self._current.stem}.json"
+        expected = (self.expected_dir or self._kind.expected_dir) / f"{self._current.stem}.json"
         if not expected.exists():
             raise ExtractionError(f"No expected result for {self._current.name}")
         return expected.read_text(encoding="utf-8"), 0, 0

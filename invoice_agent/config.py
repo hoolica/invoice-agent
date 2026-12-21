@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT / "data"
 OUTPUT_DIR = Path(os.getenv("OUTPUT_DIR", ROOT / "output"))
 DB_PATH = Path(os.getenv("DB_PATH", OUTPUT_DIR / "invoices.db"))
+DATABASE_URL = os.getenv("DATABASE_URL")  # postgresql://user:password@host/db; empty = SQLite file above
 
 # Models
 DEFAULT_EXTRACTOR = os.getenv("EXTRACTOR", "gemini")  # gemini | claude | mock
@@ -59,6 +60,12 @@ DOC_TYPES = {".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg
 def list_documents(path: Path) -> list[Path]:
     """A file, or all supported files in a folder (sorted)."""
     path = Path(path)
-    if path.is_dir():
-        return sorted(p for p in path.iterdir() if p.suffix.lower() in DOC_TYPES)
-    return [path]
+    return [p for p in list_files(path) if is_document(p)] if path.is_dir() else [path]
+
+
+def list_files(path: Path) -> list[Path]:
+    return sorted(p for p in path.iterdir() if p.is_file()) if path.is_dir() else [path]
+
+
+def is_document(path: Path) -> bool:
+    return path.suffix.lower() in DOC_TYPES
