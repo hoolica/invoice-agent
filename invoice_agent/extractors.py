@@ -18,8 +18,16 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from . import config
-from .prompts import PO_SYSTEM_PROMPT, PO_USER_PROMPT, REPAIR_PROMPT, SYSTEM_PROMPT, USER_PROMPT
-from .schema import Invoice, PurchaseOrderDoc
+from .prompts import (
+    PO_SYSTEM_PROMPT,
+    PO_USER_PROMPT,
+    RECEIPT_SYSTEM_PROMPT,
+    RECEIPT_USER_PROMPT,
+    REPAIR_PROMPT,
+    SYSTEM_PROMPT,
+    USER_PROMPT,
+)
+from .schema import Invoice, PurchaseOrderDoc, ReceiptDoc
 
 
 @dataclass(frozen=True)
@@ -35,6 +43,8 @@ class DocKind:
 INVOICE = DocKind(Invoice, SYSTEM_PROMPT, USER_PROMPT, "record_invoice", config.DATA_DIR / "expected")
 PURCHASE_ORDER = DocKind(PurchaseOrderDoc, PO_SYSTEM_PROMPT, PO_USER_PROMPT, "record_purchase_order",
                          config.DATA_DIR / "purchase_orders" / "expected")
+RECEIPT = DocKind(ReceiptDoc, RECEIPT_SYSTEM_PROMPT, RECEIPT_USER_PROMPT, "record_receipt",
+                  config.DATA_DIR / "receipts" / "expected")
 
 
 class ExtractionError(Exception):
@@ -47,7 +57,7 @@ class ExtractionError(Exception):
 
 @dataclass
 class ExtractionResult:
-    data: Invoice | PurchaseOrderDoc
+    data: Invoice | PurchaseOrderDoc | ReceiptDoc
     model: str
     input_tokens: int = 0
     output_tokens: int = 0
@@ -206,9 +216,11 @@ class GeminiExtractor(BaseExtractor):
 
     def __init__(self, model: str | None = None):
         from google import genai  # lazy import
+        from google.genai import types
 
         self.model = model or config.GEMINI_MODEL
-        self.client = genai.Client()  # reads GEMINI_API_KEY
+        # reads GEMINI_API_KEY; without a timeout, one silent server freezes the whole batch
+        self.client = genai.Client(http_options=types.HttpOptions(timeout=int(config.API_TIMEOUT_S * 1000)))
 
     def _call(self, pdf_bytes, prompt):
         from google.genai import types
@@ -230,11 +242,12 @@ class GeminiExtractor(BaseExtractor):
         return resp.text, tok_in, tok_out
 
     def _is_transient(self, exc):
+        import httpx
         from google.genai import errors
 
         if isinstance(exc, errors.APIError):
             return exc.code in (408, 429, 500, 502, 503, 504)
-        return isinstance(exc, (ConnectionError, TimeoutError))
+        return isinstance(exc, (ConnectionError, TimeoutError, httpx.TransportError))
 
 
 class ClaudeExtractor(BaseExtractor):
@@ -244,7 +257,8 @@ class ClaudeExtractor(BaseExtractor):
         import anthropic
 
         self.model = model or config.CLAUDE_MODEL
-        self.client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY
+        # reads ANTHROPIC_API_KEY; retries are ours, so that attempts are counted and logged
+        self.client = anthropic.Anthropic(timeout=config.API_TIMEOUT_S, max_retries=0)
 
     def _call(self, pdf_bytes, prompt):
         tool = {"name": self._kind.tool_name, "description": "Record the data read from the document.",

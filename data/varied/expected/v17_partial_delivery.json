@@ -1,0 +1,32 @@
+{
+  "vendor_name": "Pacific Marine Supply Ltd.",
+  "vendor_address": "410 Harbour Rd, Vancouver, BC V6A 1E1",
+  "vendor_gst_number": "701234567RT0001",
+  "vendor_qst_number": null,
+  "invoice_number": "PMS-20611",
+  "invoice_date": "2026-11-02",
+  "invoice_date_text": "November 2, 2026",
+  "due_date": null,
+  "due_date_text": null,
+  "po_number": "PO-2010",
+  "currency": "CAD",
+  "bill_to_name": "Groupe Démo inc.",
+  "line_items": [
+    {
+      "description": "Adult life jacket",
+      "quantity": 12,
+      "unit_price": 64.0,
+      "amount": 768.0
+    }
+  ],
+  "subtotal": 768.0,
+  "discount_amount": null,
+  "shipping_amount": null,
+  "gst_amount": 38.4,
+  "qst_amount": null,
+  "hst_amount": null,
+  "pst_amount": 53.76,
+  "sales_tax_amount": null,
+  "total": 860.16,
+  "extraction_notes": []
+}

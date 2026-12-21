@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import config
 from .evaluate import DATASETS, DRAFT_KEY, DRAFT_TEXT, find_regressions, run_eval, save_report
-from .extractors import get_extractor
+from .extractors import PURCHASE_ORDER, RECEIPT, get_extractor
 from .importing import import_path
 from .pipeline import Pipeline
 from .prompts import PROMPT_VERSION
@@ -33,7 +33,8 @@ def cmd_import(args) -> int:
     if any(config.is_document(p) for path in args.paths for p in config.list_files(Path(path))):
         reader = get_extractor(args.extractor)
     icons = {"created": "+", "updated": "~", "unchanged": "=", "conflict": "≠", "to_confirm": "?", "invalid": "✗"}
-    report = [r for path in args.paths for r in import_path(store, Path(path), reader, args.update)]
+    report = [r for path in args.paths for r in import_path(
+        store, Path(path), reader, args.update, RECEIPT if args.kind == "receipt" else PURCHASE_ORDER)]
     for r in report:
         print(f"{icons[r.outcome]} {r.outcome:<10} {r.kind:<15} {r.key}" + (f"  — {r.message}" if r.message else ""))
     if any(r.outcome == "conflict" for r in report):
@@ -171,9 +172,10 @@ def cmd_report(args) -> int:
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="invoice_agent", description="Vendor invoice processing agent")
     sub = p.add_subparsers(dest="cmd", required=True)
-    si = sub.add_parser("import", help="Import vendors and purchase orders (CSV, PDF, images)")
+    si = sub.add_parser("import", help="Import vendors, purchase orders and receipts (CSV, PDF, images)")
     si.add_argument("paths", nargs="+")
     si.add_argument("--extractor", choices=["gemini", "claude", "mock"], help="Used to read PDFs and images")
+    si.add_argument("--kind", choices=["order", "receipt"], default="order", help="What the PDFs and images are")
     si.add_argument("--update", action="store_true", help="Replace records that have changed")
     si.set_defaults(func=cmd_import)
     so = sub.add_parser("po", help="List purchase orders, or confirm one read from a document")
@@ -190,7 +192,7 @@ def main(argv=None) -> int:
     sp.set_defaults(func=cmd_process)
     se = sub.add_parser("eval", help="Evaluate extraction against the reference set")
     se.add_argument("--extractor", choices=["gemini", "claude", "mock"])
-    se.add_argument("--dataset", choices=list(DATASETS), default="clean", help="clean: 8 invoices; varied: 16 harder")
+    se.add_argument("--dataset", choices=list(DATASETS), default="clean", help="clean: 8 invoices; varied: 20 harder")
     se.add_argument("--save-baseline", action="store_true")
     se.add_argument("--invoices", help="Folder of PDFs to evaluate (default: data/invoices)")
     se.add_argument("--expected", help="Folder of verified JSON files (default: data/expected)")

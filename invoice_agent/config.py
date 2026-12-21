@@ -34,6 +34,7 @@ PRICING_USD_PER_MTOK: dict[str, tuple[float, float]] = {
 
 # API calls
 MAX_API_RETRIES = int(os.getenv("MAX_API_RETRIES", "5"))
+API_TIMEOUT_S = float(os.getenv("API_TIMEOUT_S", "60"))   # silence from the server before we try again
 MAX_BACKOFF_S = float(os.getenv("MAX_BACKOFF_S", "90"))   # max wait between retries
 # Client-side rate limit, 0 = none (Gemini free tier: 5)
 REQUESTS_PER_MINUTE = float(os.getenv("REQUESTS_PER_MINUTE", "0"))
@@ -45,6 +46,9 @@ PO_OVERRUN_TOLERANCE = Decimal("0.02")  # allowed PO overrun
 # Without a PO: approved up to this total before tax, per vendor over a rolling window
 NO_PO_LIMIT = Decimal(os.getenv("NO_PO_LIMIT", "500"))
 NO_PO_WINDOW_DAYS = 30
+
+PRICE_TOLERANCE = Decimal("0.02")  # unit price above the purchase order
+LINE_MATCH_MIN = 85  # similarity of an invoice line and an order line (0-100)
 
 # Fuzzy vendor name score (0-100)
 VENDOR_MATCH_AUTO = 90

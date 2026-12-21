@@ -1,6 +1,6 @@
-po_number,vendor_id,amount_before_tax,status,currency
-PO-1001,V001,1500.00,OPEN,CAD
-PO-1002,V002,2000.00,OPEN,CAD
-PO-1003,V003,800.00,OPEN,CAD
-PO-1004,V004,5000.00,OPEN,CAD
-PO-1005,V005,600.00,CLOSED,CAD
+po_number,vendor_id,amount_before_tax,status,currency,receipt_required
+PO-1001,V001,1500.00,OPEN,CAD,no
+PO-1002,V002,2000.00,OPEN,CAD,no
+PO-1003,V003,800.00,OPEN,CAD,no
+PO-1004,V004,5000.00,OPEN,CAD,yes
+PO-1005,V005,600.00,CLOSED,CAD,no

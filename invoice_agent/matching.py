@@ -60,6 +60,7 @@ class PurchaseOrder:
     amount_before_tax: Decimal
     status: str
     currency: str = "CAD"
+    receipt_required: str = "yes"  # "no" for services: nothing is delivered
 
 
 def name_score(a: str | None, b: str | None) -> float:
