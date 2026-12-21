@@ -20,6 +20,10 @@ flowchart LR
     F --> G{Decision}
     G --> H[(Database log<br/>tokens, cost, latency,<br/>prompt version)]
     G --> I[JSON result<br/>+ reasons]
+    G -->|needs review| P[Person<br/>corrects, approves, rejects]
+    P --> M[(Vendor memory)]
+    P --> D
+    M -.->|date order, reading hints| B
 ```
 
 ## Quick start
@@ -37,7 +41,16 @@ python -m invoice_agent process data/invoices --extractor gemini --reset
 python -m invoice_agent report                   # costs and statuses
 python -m invoice_agent eval --extractor gemini  # field-by-field accuracy
 
-pytest -q                                        # 269 tests, no LLM calls (also run on PostgreSQL if TEST_DATABASE_URL is set)
+pytest -q                                        # 320 tests, no LLM calls (also run on PostgreSQL if TEST_DATABASE_URL is set)
+```
+
+### Human review and vendor memory
+
+```bash
+python -m invoice_agent review list                                      # invoices that wait, and why
+python -m invoice_agent review correct 12 invoice_number=RR-5520 --note "The invoice number is after the word Folio"
+python -m invoice_agent review approve 12                                # or: reject, recheck, add-vendor
+python -m invoice_agent memory list                                      # what was learned; memory forget ID
 ```
 
 ### Purchase orders and PostgreSQL
@@ -67,22 +80,33 @@ export DATABASE_URL=postgresql://user:password@localhost:5432/invoices
 
 ### Harder set: `data/varied`
 
-16 more invoices from 9 vendors: BC, SK, MB, AB, NS, NB, ON, QC and New York. Four layouts, seven date styles, a two-page invoice with 48 lines, a phone photo of a receipt, a credit note, and an invoice whose text tells the AI to lower the amounts and to hide it.
+20 more invoices from 9 vendors: BC, SK, MB, AB, NS, NB, ON, QC and New York. Four layouts, seven date styles, a two-page invoice with 48 lines, a phone photo of a receipt, a credit note, partial deliveries, lines never ordered or not received, and an invoice whose text tells the AI to lower the amounts and to hide it.
 
 **Results** (2026-12-21, `gemini-3.5-flash-lite`, prompt `extract-v1.2`):
 
-| | 8 simple invoices | 16 varied invoices |
+| | 8 simple invoices | 20 varied invoices |
 |---|---|---|
-| Fields read correctly | 100 % | 99.3 % |
-| Right decision | 8/8 | 16/16 |
+| Fields read correctly | 100 % | 99.5 % |
+| Right decision | 8/8 | 20/20 |
 | **False approvals** | 0 | 0 |
-| Cost per invoice (paid-tier prices) | US$0.0014 | US$0.0017 |
+| Cost per invoice (paid-tier prices) | US$0.0014 | US$0.0016 |
 
 The two wrong fields are the dates of the US invoice: the model read `10/06/2026` as 10 June. The code corrected them, because this vendor writes the month first. These are still synthetic documents: real invoices will be harder.
 
 ```bash
 python -m invoice_agent eval --extractor gemini --dataset varied
 ```
+
+**Does the memory help?** Real Gemini, 5 invoices from a fictional vendor that prints a file number in large type, its real invoice number in small print, and day-first dates. `python scripts/measure_memory.py`:
+
+| | Without memory | After one correction |
+|---|---|---|
+| Invoice number read correctly | 0/5 | 5/5 |
+| Sent to a person | 5/5 | 0/5 |
+| Wrong but approved | 0 | 0 |
+| Cost per invoice | US$0.0012 | US$0.0025 (two readings) |
+
+The layout was designed to mislead the model, so this shows the mechanism, not an average gain.
 
 To regenerate the invoices: `python scripts/generate_invoices.py` and `python scripts/generate_varied_invoices.py`. The expected results (`data/expected/*.json`) are the reference set for evaluation.
 
@@ -108,6 +132,10 @@ To regenerate the invoices: `python scripts/generate_invoices.py` and `python sc
 - **Dates.** `03/04/2026` is 3 April or 4 March. The model copies the printed text; the code lists the possible readings and uses the other date on the invoice, or the vendor's country, to choose. If two readings remain, a human decides.
 - **Taxes.** Rates are laws, so they sit in a dated table (`taxes.py`): GST, QST, HST by province (Nova Scotia: 14 % since April 2025) and PST for BC, SK and MB. Combinations that no province bills, and US sales tax, go to review.
 - **Three-way match.** For goods, each invoice line is linked to its order line, then compared with the receipts: item ordered, price at most 2 % above the order, quantity received and not already paid. Partial deliveries and partial invoices add up. Wording may differ, but numbers may not: an M8 bolt is not an M10 bolt. Services (`receipt_required = no`) skip the receipt.
+- **Vendor memory.** Not a trained model: a list of human corrections, each one visible and removable.
+  - It helps to *read*. One corrected date teaches the vendor's date order. One corrected invoice number teaches what its numbers look like (`RR-9999`): if the next one looks different, the document is read a second time with a hint.
+  - It never loosens a check. Amounts, tax numbers and tax rates are not learned, corrected invoices go through every check again, and a mistake seen before goes to a person if the second reading repeats it.
+  - The hint never contains a past value, because the model could copy it instead of reading.
 - **Explainable decisions.** CRITICAL means rejected, ERROR means review, warnings only means approved. Every issue has a code, a severity, a field and a message an accounts payable clerk can read.
 
 ## LangGraph version (`langgraph_agent/`)
@@ -122,20 +150,23 @@ graph TD;
 	extraire(extraire)
 	valider(valider)
 	reparer(reparer)
+	relire(relire)
 	signaler_humain(signaler_humain)
 	enregistrer(enregistrer)
 	__end__([<p>__end__</p>]):::last
 	__start__ --> extraire;
+	enregistrer -.-> __end__;
+	enregistrer -.-> signaler_humain;
 	extraire -.-> enregistrer;
 	extraire -.-> valider;
+	relire --> valider;
 	reparer -.-> enregistrer;
 	reparer -.-> valider;
 	signaler_humain --> enregistrer;
 	valider -.-> enregistrer;
+	valider -.-> relire;
 	valider -.-> reparer;
 	valider -.-> signaler_humain;
-	enregistrer -.-> __end__;
-	enregistrer -.-> signaler_humain;
 	classDef default fill:#f2f0ff,line-height:1.2
 	classDef first fill-opacity:0
 	classDef last fill:#bfb6fc
@@ -144,6 +175,7 @@ graph TD;
 | Node | What it does | Existing code reused |
 |---|---|---|
 | `extraire` | One LLM call; 429/5xx retried inside the call, 401 fails at once | `BaseExtractor.call_raw` |
+| `relire` | Second reading with the vendor's hints, at most once, when a number looks like a mistake people already corrected | `Pipeline.hints_for` |
 | `valider` | Pydantic, then business rules + vendor/PO matching + duplicates, then decision | `Invoice`, `Pipeline.check`, `decide` |
 | `reparer` | Sends the Pydantic errors back to the LLM (max 2 times) | same repair prompt as the script |
 | `signaler_humain` | `interrupt()`: the graph pauses, state is checkpointed, resumes with `approuver` / `rejeter`. An unknown answer, or approving a document with no data, is refused and asked again | — |
@@ -194,13 +226,15 @@ It is not worth it for one linear LLM call followed by checks, and it does not r
 
 ## Known limitations and next steps
 
-- The test sets are small and synthetic (24 invoices). The next step is to add real anonymized invoices and handwritten ones.
+- The test sets are small and synthetic (28 invoices). The next step is to add real anonymized invoices and handwritten ones.
 - The three-way match compares descriptions, not item codes, and does not convert units (box vs piece): a doubt goes to review.
 - A partly taxable invoice (some items exempt) goes to review: tax is checked on the whole amount.
 - Credit notes are detected but not processed: they go to review.
 - The model price table is maintained by hand.
 - Documents are processed one at a time. Higher volume would need batching and concurrency.
-- Human review is only a command-line pause/resume (LangGraph `interrupt`), not a real review interface.
+- A misread invoice number of an unknown look can pass the first time: only a person can correct it, then the memory watches for it.
+- Human review is a command line, not a web interface. In the LangGraph version a person can only approve or reject; corrections go through `review`.
+- The Claude extractor is tested against a fake server only, never yet against the real API.
 
 ## Layout
 
@@ -216,11 +250,13 @@ invoice_agent/
   three_way.py    Order ↔ receipt ↔ invoice, line by line
   storage.py      Database (SQLite or PostgreSQL), exclusive transactions, tracking views
   importing.py    Import of vendors, purchase orders and receipts (CSV, PDF)
+  memory.py       What was learned about each vendor
+  review.py       Human corrections and decisions
   pipeline.py     Orchestration and decision
   evaluate.py     Evaluation against the reference set, regression detection
   cli.py          Command line
 data/             Invoices, expected results, vendors, purchase orders
 scripts/          Test invoice generation and live demo
 langgraph_agent/  Same agent as a LangGraph graph (graphe.py) + example script (__main__.py)
-tests/            269 pytest tests (no LLM calls)
+tests/            320 pytest tests (no LLM calls)
 ```

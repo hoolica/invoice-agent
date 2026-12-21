@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import importlib
 import json
 import re
 import sys
@@ -117,13 +118,26 @@ def short_error(exc: Exception) -> str:
     return str(exc).split("{")[0].strip()[:80] or type(exc).__name__
 
 
+def transport_errors() -> tuple:
+    """Cut connection or timeout: the Gemini SDK uses httpx up to 2.x and httpx2 since, with unrelated classes."""
+    found = []
+    for name in ("httpx", "httpx2"):
+        try:
+            found.append(importlib.import_module(name).TransportError)
+        except ImportError:
+            pass
+    return tuple(found)
+
+
 class BaseExtractor:
     name = "base"
     model = "base"
     _kind = INVOICE
+    _hints = ""
 
-    def extract(self, pdf_path: Path, kind: DocKind = INVOICE) -> ExtractionResult:
-        self._kind = kind
+    def extract(self, pdf_path: Path, kind: DocKind = INVOICE, hints: str = "") -> ExtractionResult:
+        """hints: what people taught us about this vendor's documents (see memory.py)."""
+        self._kind, self._hints = kind, hints
         pdf_bytes = Path(pdf_path).read_bytes()
         self._mime = config.DOC_TYPES.get(Path(pdf_path).suffix.lower(), "application/pdf")
         total_in = total_out = api_attempts = repairs = 0
@@ -154,13 +168,13 @@ class BaseExtractor:
             schema_repairs=repairs,
         )
 
-    def call_raw(self, doc_path: Path, repair_errors: str | None = None):
+    def call_raw(self, doc_path: Path, repair_errors: str | None = None, hints: str = ""):
         """One LLM call (with retries/backoff) and NO schema parsing: the caller validates.
 
         Used by the LangGraph version, where validation and repair are separate graph nodes.
         Returns (raw_response, input_tokens, output_tokens, api_attempts, latency_ms).
         """
-        self._kind = INVOICE
+        self._kind, self._hints = INVOICE, hints
         self._mime = config.DOC_TYPES.get(Path(doc_path).suffix.lower(), "application/pdf")
         self._api_seconds = 0.0
         raw, tok_in, tok_out, attempts = self._call_with_retry(Path(doc_path).read_bytes(), repair_errors)
@@ -168,6 +182,7 @@ class BaseExtractor:
 
     def _call_with_retry(self, pdf_bytes: bytes, repair_errors: str | None):
         prompt = self._kind.user_prompt if repair_errors is None else REPAIR_PROMPT.format(errors=repair_errors)
+        prompt += self._hints
         for attempt in range(1, config.MAX_API_RETRIES + 1):
             self._throttle()
             t0 = time.perf_counter()
@@ -242,12 +257,11 @@ class GeminiExtractor(BaseExtractor):
         return resp.text, tok_in, tok_out
 
     def _is_transient(self, exc):
-        import httpx
         from google.genai import errors
 
         if isinstance(exc, errors.APIError):
             return exc.code in (408, 429, 500, 502, 503, 504)
-        return isinstance(exc, (ConnectionError, TimeoutError, httpx.TransportError))
+        return isinstance(exc, (ConnectionError, TimeoutError, *transport_errors()))
 
 
 class ClaudeExtractor(BaseExtractor):
@@ -303,13 +317,13 @@ class MockExtractor(BaseExtractor):
         self.expected_dir = expected_dir
         self._current: Path | None = None
 
-    def extract(self, pdf_path, kind=INVOICE):
+    def extract(self, pdf_path, kind=INVOICE, hints=""):
         self._current = Path(pdf_path)
-        return super().extract(pdf_path, kind)
+        return super().extract(pdf_path, kind, hints)
 
-    def call_raw(self, doc_path, repair_errors=None):
+    def call_raw(self, doc_path, repair_errors=None, hints=""):
         self._current = Path(doc_path)
-        return super().call_raw(doc_path, repair_errors)
+        return super().call_raw(doc_path, repair_errors, hints)
 
     def _throttle(self) -> None:
         return

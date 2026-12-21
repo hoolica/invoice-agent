@@ -20,11 +20,12 @@ from .matching import (
     match_vendor,
     normalize_po,
 )
+from .memory import VendorMemory
 from .prompts import PROMPT_VERSION
 from .schema import Invoice
 from .storage import Store
 from .three_way import check_lines, link_lines
-from .validation import CRITICAL, ERROR, Issue, normalize_invoice, validate_invoice
+from .validation import CRITICAL, ERROR, WARNING, Issue, normalize_invoice, validate_invoice
 
 APPROVED, REVIEW, REJECTED, FAILED = "APPROVED", "NEEDS_REVIEW", "REJECTED", "FAILED"
 
@@ -37,6 +38,15 @@ def decide(issues: list[Issue]) -> str:
     if ERROR in severities:
         return REVIEW
     return APPROVED
+
+
+def blocking(issues: list[dict], seen: list[dict] = ()) -> list[dict]:
+    """Problems that stop an invoice, without those a person has already seen."""
+    known = {(i["code"], i["message"]) for i in seen}
+    return [i for i in issues if i["severity"] in (CRITICAL, ERROR) and (i["code"], i["message"]) not in known]
+
+
+READ_AGAIN = Issue("READ_AGAIN", WARNING, "Read a second time with what we know about this vendor")
 
 
 @dataclass
@@ -52,7 +62,7 @@ class Pipeline:
 
         # 1. Extraction
         try:
-            ext = self.extractor.extract(pdf_path)
+            ext, notes = self.extractor.extract(pdf_path), []
         except ExtractionError as exc:
             tx["error"] = str(exc)
             self.store.save(tx, None)
@@ -61,12 +71,22 @@ class Pipeline:
             self._write(pdf_path, result)
             return result
 
+        # A mistake people already corrected for this vendor? One more reading, with their hints.
+        if hints := self.hints_for(ext.invoice):
+            try:
+                second = self.extractor.extract(pdf_path, hints=hints)
+                for f in ("input_tokens", "output_tokens", "latency_ms", "api_attempts", "schema_repairs"):
+                    setattr(second, f, getattr(second, f) + getattr(ext, f))
+                ext, notes = second, [READ_AGAIN]
+            except ExtractionError:
+                pass  # keep the first reading: the checks will send it to a person
+
         tx.update(input_tokens=ext.input_tokens, output_tokens=ext.output_tokens, cost_usd=ext.cost_usd,
                   latency_ms=ext.latency_ms, api_attempts=ext.api_attempts, schema_repairs=ext.schema_repairs)
         inv = ext.invoice
 
         # 2. Validation, matching, duplicates, decision and logging
-        status, issues, vm = self.decide_and_save(tx, inv)
+        status, issues, vm = self.decide_and_save(tx, inv, notes)
 
         result = {
             "file": pdf_path.name,
@@ -81,11 +101,22 @@ class Pipeline:
         self._write(pdf_path, result)
         return result
 
-    def decide_and_save(self, tx: dict, inv: Invoice) -> tuple[str, list[Issue], VendorMatch]:
+    def hints_for(self, inv: Invoice) -> str:
+        """Reading hints of the vendor, only if something looks misread."""
+        inv = inv.model_copy()
+        normalize_invoice(inv)
+        vm = match_vendor(inv, self.store.vendors())
+        if vm.vendor is None:
+            return ""
+        memory = VendorMemory(self.store.memory(vm.vendor.vendor_id))
+        return memory.hints() if memory.looks_wrong(inv) else ""
+
+    def decide_and_save(self, tx: dict, inv: Invoice, notes: list[Issue] = ()) -> tuple[str, list[Issue], VendorMatch]:
         """One exclusive transaction: another process cannot approve a copy, or use up the purchase
         order, between our check and our save."""
         with self.store.transaction():
             issues, vm = self.check(inv)
+            issues = [*issues, *notes]
             tx["status"] = decide(issues)
             self.store.save(tx, self.invoice_row(inv, vm.vendor.vendor_id if vm.vendor else None, tx["status"],
                                                  [i.to_dict() for i in issues]))
@@ -103,14 +134,16 @@ class Pipeline:
             "api_attempts": 0, "schema_repairs": 0, "status": FAILED, "error": None,
         }
 
-    def check(self, inv: Invoice) -> tuple[list[Issue], VendorMatch]:
+    def check(self, inv: Invoice, exclude: int | None = None) -> tuple[list[Issue], VendorMatch]:
         """Deterministic checks: dates, business rules, vendor and PO matching, duplicates.
 
-        Also puts the invoice in standard form (dates, currency, tax numbers)."""
+        Also puts the invoice in standard form (dates, currency, tax numbers).
+        exclude: this invoice's own number in the log, when it is checked again."""
         normalize_invoice(inv)
         vm = match_vendor(inv, self.store.vendors())
-        habit = MDY if vm.vendor and vm.vendor.country == "US" else None
-        issues = resolve_dates(inv, habit) + validate_invoice(inv)
+        memory = VendorMemory(self.store.memory(vm.vendor.vendor_id) if vm.vendor else [])
+        habit = memory.date_order or (MDY if vm.vendor and vm.vendor.country == "US" else None)
+        issues = resolve_dates(inv, habit) + validate_invoice(inv) + memory.check(inv)
         issues += check_vendor(inv, vm)
         po = self.store.purchase_order(normalize_po(inv.po_number) or "")
         issues += check_purchase_order(inv, vm.vendor, po, self._already_billed(inv, vm.vendor))
@@ -120,7 +153,7 @@ class Pipeline:
 
         # Duplicates (same vendor + invoice number)
         vendor_id = vm.vendor.vendor_id if vm.vendor else None
-        dup = self.store.find_duplicate(vendor_id, inv.vendor_name, inv.vendor_gst_number, inv.invoice_number)
+        dup = self.store.find_duplicate(vendor_id, inv.vendor_name, inv.vendor_gst_number, inv.invoice_number, exclude)
         if dup:
             issues.append(Issue("DUPLICATE", CRITICAL,
                                 f"Invoice {inv.invoice_number} already received ({dup['file_name']}, transaction {dup['id']})",

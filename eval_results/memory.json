@@ -1,0 +1,172 @@
+{
+  "model": "gemini-3.5-flash-lite",
+  "prompt_version": "extract-v1.2",
+  "without": {
+    "invoices": 5,
+    "numbers_right": 0,
+    "dates_right": 5,
+    "wrong_but_approved": 0,
+    "sent_to_a_person": 5,
+    "readings": 5,
+    "cost_usd": 0.006176,
+    "details": [
+      {
+        "file": "r1.pdf",
+        "status": "NEEDS_REVIEW",
+        "issues": [
+          "DATE_AMBIGUOUS"
+        ],
+        "number_read": "0045518",
+        "number_right": false,
+        "date_right": true,
+        "cost_usd": 0.001229,
+        "readings": 1
+      },
+      {
+        "file": "r2.pdf",
+        "status": "NEEDS_REVIEW",
+        "issues": [
+          "DATE_AMBIGUOUS"
+        ],
+        "number_read": "0045533",
+        "number_right": false,
+        "date_right": true,
+        "cost_usd": 0.001236,
+        "readings": 1
+      },
+      {
+        "file": "r3.pdf",
+        "status": "NEEDS_REVIEW",
+        "issues": [
+          "DATE_AMBIGUOUS"
+        ],
+        "number_read": "0045561",
+        "number_right": false,
+        "date_right": true,
+        "cost_usd": 0.001221,
+        "readings": 1
+      },
+      {
+        "file": "r4.pdf",
+        "status": "NEEDS_REVIEW",
+        "issues": [
+          "DATE_AMBIGUOUS"
+        ],
+        "number_read": "0045570",
+        "number_right": false,
+        "date_right": true,
+        "cost_usd": 0.001219,
+        "readings": 1
+      },
+      {
+        "file": "r5.pdf",
+        "status": "NEEDS_REVIEW",
+        "issues": [
+          "DATE_AMBIGUOUS"
+        ],
+        "number_read": "0045602",
+        "number_right": false,
+        "date_right": true,
+        "cost_usd": 0.001231,
+        "readings": 1
+      },
+      {
+        "file": "r6.pdf",
+        "status": "NEEDS_REVIEW",
+        "issues": [
+          "DATE_UNVERIFIED",
+          "DATE_AMBIGUOUS"
+        ],
+        "number_read": "0045619",
+        "number_right": false,
+        "date_right": true,
+        "cost_usd": 0.001269,
+        "readings": 1
+      }
+    ]
+  },
+  "with": {
+    "invoices": 5,
+    "numbers_right": 5,
+    "dates_right": 5,
+    "wrong_but_approved": 0,
+    "sent_to_a_person": 0,
+    "readings": 10,
+    "cost_usd": 0.012354,
+    "details": [
+      {
+        "file": "r1.pdf",
+        "status": "NEEDS_REVIEW",
+        "issues": [
+          "DATE_UNVERIFIED",
+          "DATE_AMBIGUOUS"
+        ],
+        "number_read": "0045518",
+        "number_right": false,
+        "date_right": true,
+        "cost_usd": 0.001264,
+        "readings": 1
+      },
+      {
+        "file": "r2.pdf",
+        "status": "APPROVED",
+        "issues": [
+          "READ_AGAIN"
+        ],
+        "number_read": "RR-5527",
+        "number_right": true,
+        "date_right": true,
+        "cost_usd": 0.002474,
+        "readings": 2
+      },
+      {
+        "file": "r3.pdf",
+        "status": "APPROVED",
+        "issues": [
+          "READ_AGAIN"
+        ],
+        "number_read": "RR-5541",
+        "number_right": true,
+        "date_right": true,
+        "cost_usd": 0.002479,
+        "readings": 2
+      },
+      {
+        "file": "r4.pdf",
+        "status": "APPROVED",
+        "issues": [
+          "READ_AGAIN"
+        ],
+        "number_read": "RR-5548",
+        "number_right": true,
+        "date_right": true,
+        "cost_usd": 0.002457,
+        "readings": 2
+      },
+      {
+        "file": "r5.pdf",
+        "status": "APPROVED",
+        "issues": [
+          "READ_AGAIN"
+        ],
+        "number_read": "RR-5563",
+        "number_right": true,
+        "date_right": true,
+        "cost_usd": 0.002467,
+        "readings": 2
+      },
+      {
+        "file": "r6.pdf",
+        "status": "APPROVED",
+        "issues": [
+          "READ_AGAIN"
+        ],
+        "number_read": "RR-5570",
+        "number_right": true,
+        "date_right": true,
+        "cost_usd": 0.002477,
+        "readings": 2
+      }
+    ]
+  }
+}
