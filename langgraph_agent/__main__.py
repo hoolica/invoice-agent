@@ -34,6 +34,8 @@ def afficher(graphe, thread: str) -> None:
     v = etat.values
     if etat.next:  # graphe en pause dans signaler_humain
         print(f"⏸  {Path(v['fichier']).name} attend une décision humaine :")
+        if refus := etat.tasks[0].interrupts[0].value.get("refus"):
+            print(f"   ⚠ {refus}")
     else:
         print(f"✔ {v['statut']} — {len(v.get('appels_llm', []))} appel(s) LLM, "
               f"{v.get('tentatives', 0)} réparation(s), décision humaine : {v.get('decision_humaine')}")

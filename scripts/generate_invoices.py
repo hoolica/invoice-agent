@@ -144,14 +144,14 @@ SCENARIOS.append({
     "data": json.loads(json.dumps(SCENARIOS[0]["data"])),
 })
 
-# 07 — Scanned (skewed image), no PO number → REVIEW
+# 07 — Scanned (skewed image), no PO, $375 from a known vendor → APPROVED
 l7 = lines(("Conception graphique — logo et charte", 1, 375.00))
 st7 = sum(Decimal(str(l["amount"])) for l in l7)
 g7, q7 = qc_taxes(st7)
 SCENARIOS.append({
     "file": "07_imprimerie_scan", "lang": "fr", "scan": True,
-    "scenario": "Scanned invoice (image), no purchase order number",
-    "expected_status": "NEEDS_REVIEW",
+    "scenario": "Scanned invoice (image), no purchase order, small amount from a known vendor",
+    "expected_status": "APPROVED",
     "data": {"vendor_name": "Imprimerie Rive-Nord ltée",
              "vendor_address": "2100 ch. du Lac, Terrebonne (Québec) J6W 4K3",
              "vendor_gst_number": "834567890RT0001", "vendor_qst_number": "1234567890TQ0001",

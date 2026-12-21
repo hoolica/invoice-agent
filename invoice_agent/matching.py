@@ -3,7 +3,9 @@
 - Vendor: first by GST number (reliable identifier), otherwise by fuzzy
   matching of the name after normalization (accents, legal suffixes,
   "St" → "Saint"...).
-- Purchase order: exists, status, consistent vendor, amount not exceeded.
+- Purchase order: exists, status, consistent vendor and currency, amount not
+  exceeded by all its invoices together.
+- No purchase order: accepted for small amounts from known vendors.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ from rapidfuzz import fuzz
 
 from . import config
 from .schema import Invoice
-from .validation import ERROR, WARNING, Issue
+from .validation import ERROR, WARNING, D, Issue, fmt
 
 LEGAL_SUFFIXES = r"\b(inc|incorporee|ltee|ltd|limitee|limited|llc|corp|corporation|enr|senc|cie|co)\b\.?"
 ABBREVIATIONS = {r"\bst\b": "saint", r"\bste\b": "sainte", r"\bmtl\b": "montreal", r"\b&\b": "et"}
@@ -41,6 +43,7 @@ class Vendor:
     gst_number: str
     qst_number: str
     province: str
+    po_required: str = "no"  # "yes": never accept an invoice without a PO
 
 
 @dataclass
@@ -56,6 +59,7 @@ class PurchaseOrder:
     vendor_id: str
     amount_before_tax: Decimal
     status: str
+    currency: str = "CAD"
 
 
 def load_vendors(path: Path | None = None) -> list[Vendor]:
@@ -68,9 +72,15 @@ def load_purchase_orders(path: Path | None = None) -> dict[str, PurchaseOrder]:
     path = path or config.DATA_DIR / "purchase_orders.csv"
     with open(path, encoding="utf-8") as f:
         return {
-            r["po_number"]: PurchaseOrder(r["po_number"], r["vendor_id"], Decimal(r["amount_before_tax"]), r["status"])
+            r["po_number"]: PurchaseOrder(r["po_number"], r["vendor_id"], Decimal(r["amount_before_tax"]), r["status"],
+                                          r["currency"])
             for r in csv.DictReader(f)
         }
+
+
+def name_score(a: str | None, b: str | None) -> float:
+    """Similarity of two vendor names after normalization (0-100)."""
+    return fuzz.token_sort_ratio(normalize_name(a or ""), normalize_name(b or ""))
 
 
 def match_vendor(inv: Invoice, vendors: list[Vendor]) -> VendorMatch:
@@ -78,10 +88,9 @@ def match_vendor(inv: Invoice, vendors: list[Vendor]) -> VendorMatch:
         for v in vendors:
             if v.gst_number and v.gst_number == inv.vendor_gst_number:
                 return VendorMatch(v, 100.0, "gst_number")
-    target = normalize_name(inv.vendor_name or "")
     best, best_score = None, 0.0
     for v in vendors:
-        score = fuzz.token_sort_ratio(target, normalize_name(v.name))
+        score = name_score(inv.vendor_name, v.name)
         if score > best_score:
             best, best_score = v, score
     if best and best_score >= config.VENDOR_MATCH_REVIEW:
@@ -100,10 +109,20 @@ def check_vendor(inv: Invoice, m: VendorMatch) -> list[Issue]:
         issues.append(Issue("VENDOR_TO_CONFIRM", ERROR,
                             f"\"{inv.vendor_name}\" matched to \"{m.vendor.name}\" with a score of {m.score:.0f}/100",
                             "vendor_name"))
-    if normalize_name(inv.vendor_name or "") != normalize_name(m.vendor.name):
+    if m.method == "gst_number" and name_score(inv.vendor_name, m.vendor.name) < config.VENDOR_MATCH_REVIEW:
+        issues.append(Issue("VENDOR_NAME_CONFLICT", ERROR,
+                            f"GST number belongs to \"{m.vendor.name}\" but the invoice says \"{inv.vendor_name}\"",
+                            "vendor_name"))
+    elif normalize_name(inv.vendor_name or "") != normalize_name(m.vendor.name):
         issues.append(Issue("VENDOR_NAME_MISMATCH", WARNING,
                             f"Name on invoice \"{inv.vendor_name}\" ≠ vendor record \"{m.vendor.name}\" ({m.method})",
                             "vendor_name"))
+    if inv.vendor_gst_number and m.vendor.gst_number and inv.vendor_gst_number != m.vendor.gst_number:
+        issues.append(Issue("GST_NUMBER_MISMATCH", ERROR,
+                            f"Invoice GST number {inv.vendor_gst_number} ≠ vendor record {m.vendor.gst_number}",
+                            "vendor_gst_number"))
+    if m.vendor.province == "QC" and inv.gst_amount and inv.qst_amount is None:
+        issues.append(Issue("QST_MISSING", ERROR, "Quebec vendor billed GST but no QST", "qst_amount"))
     if inv.vendor_qst_number and m.vendor.qst_number and inv.vendor_qst_number != m.vendor.qst_number:
         issues.append(Issue("QST_NUMBER_MISMATCH", ERROR,
                             f"Invoice QST number {inv.vendor_qst_number} ≠ vendor record {m.vendor.qst_number}",
@@ -111,10 +130,17 @@ def check_vendor(inv: Invoice, m: VendorMatch) -> list[Issue]:
     return issues
 
 
-def check_purchase_order(inv: Invoice, vendor: Vendor | None, pos: dict[str, PurchaseOrder]) -> list[Issue]:
-    if not inv.po_number:
-        return [Issue("PO_MISSING", ERROR, "No purchase order number on the invoice", "po_number")]
-    po = pos.get(inv.po_number.strip().upper())
+def normalize_po(po_number: str | None) -> str | None:
+    return (po_number or "").strip().upper() or None
+
+
+def check_purchase_order(inv: Invoice, vendor: Vendor | None, pos: dict[str, PurchaseOrder],
+                         already_billed: Decimal = Decimal("0")) -> list[Issue]:
+    """already_billed: subtotals already approved, on this PO or, without a PO, for this vendor recently."""
+    po_number = normalize_po(inv.po_number)
+    if po_number is None:
+        return check_without_po(inv, vendor, already_billed)
+    po = pos.get(po_number)
     if po is None:
         return [Issue("PO_UNKNOWN", ERROR, f"Purchase order {inv.po_number} not found", "po_number")]
     issues: list[Issue] = []
@@ -124,10 +150,32 @@ def check_purchase_order(inv: Invoice, vendor: Vendor | None, pos: dict[str, Pur
         issues.append(Issue("PO_OTHER_VENDOR", ERROR,
                             f"{po.po_number} belongs to vendor {po.vendor_id}, not {vendor.vendor_id}",
                             "po_number"))
-    if inv.subtotal is not None:
+    if inv.currency.upper() != po.currency:
+        issues.append(Issue("PO_CURRENCY_MISMATCH", ERROR,
+                            f"Invoice in {inv.currency}, {po.po_number} in {po.currency}", "currency"))
+    elif inv.subtotal is not None:
         limit = po.amount_before_tax * (1 + config.PO_OVERRUN_TOLERANCE)
-        if Decimal(str(inv.subtotal)) > limit:
+        if already_billed + D(inv.subtotal) > limit:
             issues.append(Issue("PO_EXCEEDED", ERROR,
-                                f"Subtotal ${inv.subtotal:.2f} > authorized amount ${po.amount_before_tax:.2f} "
-                                f"on {po.po_number}", "subtotal"))
+                                f"Subtotal {fmt(D(inv.subtotal))} + already approved {fmt(already_billed)} > "
+                                f"authorized amount {fmt(po.amount_before_tax)} on {po.po_number}", "subtotal"))
     return issues
+
+
+def check_without_po(inv: Invoice, vendor: Vendor | None, already_billed: Decimal) -> list[Issue]:
+    """Small purchases from known vendors do not need a PO; everything else does."""
+    limit = config.NO_PO_LIMIT
+    if vendor is None:
+        reason = "unknown vendor"
+    elif vendor.po_required == "yes":
+        reason = f"{vendor.name} requires one"
+    elif inv.currency.upper() != "CAD":
+        reason = f"the no-PO limit is in CAD, invoice in {inv.currency}"
+    elif inv.subtotal is None:
+        reason = "amount before tax unknown"
+    elif already_billed + D(inv.subtotal) > limit:
+        reason = (f"subtotal {fmt(D(inv.subtotal))} + {fmt(already_billed)} approved without a PO in the last "
+                  f"{config.NO_PO_WINDOW_DAYS} days > {fmt(limit)}")
+    else:
+        return [Issue("NO_PO_ACCEPTED", WARNING, f"No purchase order, within the {fmt(limit)} limit", "po_number")]
+    return [Issue("PO_MISSING", ERROR, f"No purchase order number on the invoice: {reason}", "po_number")]

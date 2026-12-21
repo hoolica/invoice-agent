@@ -31,8 +31,8 @@
   },
   {
     "file": "07_imprimerie_scan.pdf",
-    "scenario": "Scanned invoice (image), no purchase order number",
-    "expected_status": "NEEDS_REVIEW"
+    "scenario": "Scanned invoice (image), no purchase order, small amount from a known vendor",
+    "expected_status": "APPROVED"
   },
   {
     "file": "08_fournisseur_inconnu.pdf",

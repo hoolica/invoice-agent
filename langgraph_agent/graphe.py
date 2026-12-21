@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from invoice_agent.extractors import ExtractionError, estimate_cost
 from invoice_agent.pipeline import APPROVED, FAILED, REJECTED, REVIEW, Pipeline, decide
 from invoice_agent.schema import Invoice
+from invoice_agent.validation import CRITICAL, WARNING
 
 MAX_REPARATIONS = 2  # au-delà, un humain regarde : on borne le coût et on évite les boucles infinies
 
@@ -51,6 +52,18 @@ def apres_validation(etat: EtatFacture) -> Literal["reparer", "signaler_humain",
     if etat["statut"] == REVIEW:    # la FACTURE est douteuse : le LLM ne doit pas la « corriger »
         return "signaler_humain"
     return "enregistrer"            # APPROVED, ou REJECTED certain (doublon) : pas besoin d'humain
+
+
+def apres_humain(etat: EtatFacture) -> Literal["reverifier", "enregistrer"]:
+    return "reverifier" if etat["statut"] == APPROVED else "enregistrer"
+
+
+def apres_reverification(etat: EtatFacture) -> Literal["signaler_humain", "enregistrer"]:
+    return "signaler_humain" if etat["statut"] == REVIEW else "enregistrer"
+
+
+def bloquants(problemes: list[dict]) -> list[dict]:
+    return [p for p in problemes if p["severity"] != WARNING]
 
 
 def construire_graphe(pipeline: Pipeline, checkpointer=None):
@@ -91,14 +104,32 @@ def construire_graphe(pipeline: Pipeline, checkpointer=None):
         # interrupt() met le graphe en pause : l'état est sauvegardé, le programme peut s'arrêter.
         # À la reprise, CE NŒUD REDÉMARRE DU DÉBUT et interrupt() renvoie la décision humaine :
         # donc aucun effet de bord avant cet appel.
-        decision = interrupt({
-            "fichier": Path(etat["fichier"]).name,
-            "erreurs_schema": etat.get("erreurs_schema"),
-            "problemes": [p for p in etat.get("problemes", []) if p["severity"] != "WARNING"],
-        })
-        if decision not in ("approuver", "rejeter"):
-            raise ValueError(f"Décision inconnue : {decision!r} (attendu : approuver / rejeter)")
-        return {"decision_humaine": decision, "statut": APPROVED if decision == "approuver" else REJECTED}
+        # Décision refusée → nouvelle pause, pas d'exception : LangGraph rejouerait l'ancienne réponse
+        # à chaque reprise et la facture resterait bloquée.
+        refus = None
+        while True:
+            decision = interrupt({
+                "fichier": Path(etat["fichier"]).name,
+                "erreurs_schema": etat.get("erreurs_schema"),
+                "problemes": bloquants(etat.get("problemes", [])),
+                "refus": refus,
+            })
+            if decision not in ("approuver", "rejeter"):
+                refus = f"Décision inconnue : {decision!r} (attendu : approuver / rejeter)"
+            elif decision == "approuver" and not etat.get("facture"):
+                refus = "Impossible d'approuver : aucune donnée n'a pu être extraite du document"
+            else:
+                return {"decision_humaine": decision, "statut": APPROVED if decision == "approuver" else REJECTED}
+
+    def reverifier(etat: EtatFacture) -> dict:
+        # D'autres factures ont pu être approuvées pendant la pause (doublon, bon de commande consommé).
+        problemes = [p.to_dict() for p in pipeline.check(Invoice(**etat["facture"]))[0]]
+        if any(p["severity"] == CRITICAL for p in problemes):
+            return {"problemes": problemes, "statut": REJECTED}
+        deja_vus = {(p["code"], p["message"]) for p in etat.get("problemes", [])}
+        if any((p["code"], p["message"]) not in deja_vus for p in bloquants(problemes)):
+            return {"problemes": problemes, "statut": REVIEW, "decision_humaine": None}
+        return {}
 
     def enregistrer(etat: EtatFacture) -> dict:
         appels = etat.get("appels_llm", [])
@@ -120,12 +151,13 @@ def construire_graphe(pipeline: Pipeline, checkpointer=None):
         return {}
 
     g = StateGraph(EtatFacture)
-    for noeud in (extraire, valider, reparer, signaler_humain, enregistrer):
+    for noeud in (extraire, valider, reparer, signaler_humain, reverifier, enregistrer):
         g.add_node(noeud.__name__, noeud)
     g.add_edge(START, "extraire")
     g.add_conditional_edges("extraire", apres_llm)
     g.add_conditional_edges("reparer", apres_llm)
     g.add_conditional_edges("valider", apres_validation)
-    g.add_edge("signaler_humain", "enregistrer")
+    g.add_conditional_edges("signaler_humain", apres_humain)
+    g.add_conditional_edges("reverifier", apres_reverification)
     g.add_edge("enregistrer", END)
     return g.compile(checkpointer=checkpointer)

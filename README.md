@@ -37,7 +37,7 @@ python -m invoice_agent process data/invoices --extractor gemini --reset
 python -m invoice_agent report                   # costs and statuses
 python -m invoice_agent eval --extractor gemini  # field-by-field accuracy
 
-pytest -q                                        # 41 tests, no network calls
+pytest -q                                        # 66 tests, no network calls
 ```
 
 ## Test invoices
@@ -50,7 +50,7 @@ pytest -q                                        # 41 tests, no network calls
 | 04_northbridge_supply_en | In English, Ontario, 13 % HST | ✅ Approved |
 | 05_nettoyage_express | Lines ≠ subtotal, closed purchase order, malformed QST number | 🟡 Review |
 | 06_fournitures_laval_doublon | Same invoice as 01, sent again | ⛔ Rejected |
-| 07_imprimerie_scan | **Scanned** (grayscale, skewed, noisy), no purchase order | 🟡 Review |
+| 07_imprimerie_scan | **Scanned** (grayscale, skewed, noisy), $375 without a purchase order, known vendor | ✅ Approved |
 | 08_fournisseur_inconnu | Vendor not in the master file | 🟡 Review |
 
 To regenerate the invoices: `python scripts/generate_invoices.py`. The expected results (`data/expected/*.json`) are the reference set for evaluation.
@@ -68,6 +68,10 @@ To regenerate the invoices: `python scripts/generate_invoices.py`. The expected 
   - First by GST number, the most reliable identifier.
   - Otherwise, fuzzy name matching (rapidfuzz) after normalization: accents removed, "St" becomes "Saint", suffixes such as "inc.", "ltée" and "Ltd." dropped.
   - Thresholds: automatic match at 90 and above, needs confirmation between 75 and 90, unknown below.
+- **Fail closed.** If an important check cannot run, the invoice goes to review instead of passing by default: missing subtotal, zero or negative amount, GST number different from the vendor record, known GST number with an unrelated name, Quebec vendor billing GST without QST, currency different from the purchase order.
+- **Purchase orders.**
+  - The authorized amount applies to all approved invoices on the order together, not to each invoice.
+  - Invoices without an order are accepted from known vendors up to $500 before tax (`NO_PO_LIMIT`). The limit covers the vendor's total over 30 days, so splitting a purchase does not get around it. `po_required` in `vendors.csv` turns this off for a vendor.
 - **Explainable decisions.** CRITICAL means rejected, ERROR means review, warnings only means approved. Every issue has a code, a severity, a field and a message an accounts payable clerk can read.
 
 ## LangGraph version (`langgraph_agent/`)
@@ -83,6 +87,7 @@ graph TD;
 	valider(valider)
 	reparer(reparer)
 	signaler_humain(signaler_humain)
+	reverifier(reverifier)
 	enregistrer(enregistrer)
 	__end__([<p>__end__</p>]):::last
 	__start__ --> extraire;
@@ -90,7 +95,10 @@ graph TD;
 	extraire -.-> valider;
 	reparer -.-> enregistrer;
 	reparer -.-> valider;
-	signaler_humain --> enregistrer;
+	reverifier -.-> enregistrer;
+	reverifier -.-> signaler_humain;
+	signaler_humain -.-> enregistrer;
+	signaler_humain -.-> reverifier;
 	valider -.-> enregistrer;
 	valider -.-> reparer;
 	valider -.-> signaler_humain;
@@ -105,7 +113,8 @@ graph TD;
 | `extraire` | One LLM call; 429/5xx retried inside the call, 401 fails at once | `BaseExtractor.call_raw` |
 | `valider` | Pydantic, then business rules + vendor/PO matching + duplicates, then decision | `Invoice`, `Pipeline.check`, `decide` |
 | `reparer` | Sends the Pydantic errors back to the LLM (max 2 times) | same repair prompt as the script |
-| `signaler_humain` | `interrupt()`: the graph pauses, state is checkpointed, resumes with `approuver` / `rejeter` | — |
+| `signaler_humain` | `interrupt()`: the graph pauses, state is checkpointed, resumes with `approuver` / `rejeter`. An unknown answer, or approving a document with no data, is refused and asked again | — |
+| `reverifier` | After an approval, runs the checks again: a duplicate that appeared during the pause is rejected, any other new problem goes back to the human | `Pipeline.check` |
 | `enregistrer` | Writes the transaction (tokens, cost, latency, prompt version, human decision) | `Store.save`, `Pipeline.new_tx` |
 
 Routing rule: a **malformed answer** (schema error) goes to `reparer`, because re-reading can fix a formatting mistake. A **doubtful invoice** (wrong QST, PO exceeded, unknown vendor) goes straight to `signaler_humain`: the LLM must never be asked to "fix" an invoice so that it passes the checks. A certain rejection (duplicate) is logged without a human.
@@ -121,7 +130,7 @@ python -m langgraph_agent eval --extracteur gemini                              
 | | Baseline (script) | Graph |
 |---|---|---|
 | Field accuracy (15 fields × 8 invoices) | 100 % | 100 % |
-| Statuses matching the scenarios | 8/8 | 8/8 (before human decision) |
+| Statuses matching the scenarios (rules at that date) | 8/8 | 8/8 (before human decision) |
 | Input / output tokens | 6,272 / 3,110 | 6,272 / 3,105 |
 | Cost (paid-tier prices) | US$0.009658 | US$0.009645 |
 | Schema repairs triggered | 0 | 0 |
@@ -155,6 +164,8 @@ It is not worth it for one linear LLM call followed by checks, and it does not r
 
 - The test set is small (8 synthetic invoices). The next step is to add real anonymized invoices and hard cases: multi-page invoices, handwritten invoices, credit notes.
 - No three-way match yet (purchase order ↔ receipt ↔ invoice), and no line-by-line check against the purchase order.
+- Taxes: only GST, QST and HST at 13 % or 15 %. Other provincial and US sales taxes go to review.
+- Duplicate and purchase order checks are not protected against two processes running at the same instant.
 - The model price table is maintained by hand.
 - Documents are processed one at a time. Higher volume would need batching and concurrency.
 - Human review is only a command-line pause/resume (LangGraph `interrupt`), not a real review interface.
@@ -175,5 +186,5 @@ invoice_agent/
 data/             Invoices, expected results, vendors, purchase orders
 scripts/          Test invoice generation and live demo
 langgraph_agent/  Same agent as a LangGraph graph (graphe.py) + example script (__main__.py)
-tests/            41 pytest tests (no network)
+tests/            66 pytest tests (no network)
 ```
