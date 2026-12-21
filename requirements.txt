@@ -5,6 +5,13 @@ rapidfuzz>=3.0
 sqlalchemy>=2.0
 psycopg[binary]>=3.2   # only used with a PostgreSQL DATABASE_URL
 python-dotenv>=1.0
+# Review page (invoice_agent/web/):
+fastapi>=0.110
+uvicorn>=0.30
+jinja2>=3.1
+python-multipart>=0.0.9
+pypdfium2>=4.30
+pillow>=10.0
 pytest>=8.0
 hypothesis>=6.100
 pytest-timeout>=2.3
@@ -14,5 +21,3 @@ langgraph-checkpoint-sqlite>=3.1
 langgraph-checkpoint-postgres>=3.0
 # Only needed to regenerate the test invoices:
 reportlab>=4.0
-pillow>=10.0
-pypdfium2>=4.30

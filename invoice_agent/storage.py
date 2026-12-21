@@ -7,9 +7,11 @@ run inside one exclusive transaction: see Store.transaction().
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import threading
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -119,6 +121,14 @@ corrections_t = sa.Table(  # made by people; the ones with learn = 1 are the mem
     sa.Column("learn", sa.Integer, nullable=False),
     sa.Column("author", sa.Text, nullable=False),
     sa.Column("created_at", sa.DateTime, nullable=False),
+)
+documents_t = sa.Table(  # the files themselves, to show them to the person who reviews
+    "documents", meta,
+    sa.Column("sha256", sa.Text, primary_key=True),
+    sa.Column("name", sa.Text, nullable=False),
+    sa.Column("content", sa.LargeBinary, nullable=False),
+    sa.Column("run_id", sa.Text, unique=True),  # set by the web page: waiting until a transaction has this run_id
+    sa.Column("added_at", sa.DateTime, nullable=False),
 )
 _live = sa.text("status <> 'REJECTED'")
 sa.Index("uq_live_invoice", invoices_t.c.vendor_key, invoices_t.c.invoice_key, unique=True,
@@ -370,6 +380,37 @@ class Store:
               "issues_json": _json(issues), "data_json": _json(data)}
         return r, [{"transaction_id": tx_id, "position": n, "po_number": r["po_number"], "line_no": line_no, "quantity": q}
                    for n, (line_no, q) in enumerate(lines)]
+
+    # --- Documents ---
+
+    def save_document(self, name: str, content: bytes, queue: bool = False) -> str:
+        """Keep the file. queue: also put it in the reading queue, unless it was already read or is waiting.
+
+        Returns queued | waiting | known (already read) | stored."""
+        sha = hashlib.sha256(content).hexdigest()
+        with self.transaction() as c:
+            where = documents_t.c.sha256 == sha
+            if not self._rows(sa.select(documents_t.c.sha256).where(where)):
+                c.execute(documents_t.insert().values(sha256=sha, name=_clean(name), content=content, added_at=now_utc()))
+            if not queue:
+                return "stored"
+            if sha in {d["sha256"] for d in self.waiting_documents()}:
+                return "waiting"
+            last = self.query("SELECT status FROM transactions WHERE file_sha256 = :s ORDER BY id DESC LIMIT 1", s=sha)
+            if last and last[0]["status"] != "FAILED":
+                return "known"
+            c.execute(documents_t.update().where(where).values(run_id=uuid.uuid4().hex, added_at=now_utc()))
+            return "queued"
+
+    def waiting_documents(self) -> list:
+        """Queued files without a result yet. A crash loses nothing: they are still waiting after a restart."""
+        return self.query("""SELECT d.sha256, d.name, d.run_id FROM documents d
+                             LEFT JOIN transactions t ON t.run_id = d.run_id
+                             WHERE d.run_id IS NOT NULL AND t.id IS NULL ORDER BY d.added_at, d.sha256""")
+
+    def document(self, sha256: str):
+        rows = self._rows(sa.select(documents_t).where(documents_t.c.sha256 == sha256))
+        return rows[0] if rows else None
 
     # --- Human review and memory ---
 

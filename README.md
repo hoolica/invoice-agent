@@ -41,10 +41,21 @@ python -m invoice_agent process data/invoices --extractor gemini --reset
 python -m invoice_agent report                   # costs and statuses
 python -m invoice_agent eval --extractor gemini  # field-by-field accuracy
 
-pytest -q                                        # 320 tests, no LLM calls (also run on PostgreSQL if TEST_DATABASE_URL is set)
+pytest -q                                        # 379 tests, no LLM calls (also run on PostgreSQL if TEST_DATABASE_URL is set)
 ```
 
-### Human review and vendor memory
+### Review page
+
+```bash
+python -m invoice_agent web --extractor mock --reset    # no API key; then open http://localhost:8000
+python -m invoice_agent web                             # with Gemini
+```
+
+![Review page: the document on the left, what to check and the fields on the right](docs/images/review.png)
+
+Drop invoices, see which ones wait and why, compare the document with what was read, then correct, approve or reject. The vendor memory has its own page.
+
+The same actions exist as commands:
 
 ```bash
 python -m invoice_agent review list                                      # invoices that wait, and why
@@ -136,6 +147,11 @@ To regenerate the invoices: `python scripts/generate_invoices.py` and `python sc
   - It helps to *read*. One corrected date teaches the vendor's date order. One corrected invoice number teaches what its numbers look like (`RR-9999`): if the next one looks different, the document is read a second time with a hint.
   - It never loosens a check. Amounts, tax numbers and tax rates are not learned, corrected invoices go through every check again, and a mistake seen before goes to a person if the second reading repeats it.
   - The hint never contains a past value, because the model could copy it instead of reading.
+- **Review page.** FastAPI with server-rendered pages; decisions go through the same functions as the command line.
+  - Uploads are read in the background, one by one. The queue is in the database, so a restart loses nothing and reads nothing twice.
+  - Nobody approves something else than what they saw: if the invoice changed since the page was opened, the decision is refused.
+  - Files are checked by content, not by name, before any call to the model is paid. The page shows images of the PDF, never the PDF itself.
+  - It only answers on the local computer. Opening it to others requires a password (`WEB_PASSWORD`), and requests coming from other sites are refused.
 - **Explainable decisions.** CRITICAL means rejected, ERROR means review, warnings only means approved. Every issue has a code, a severity, a field and a message an accounts payable clerk can read.
 
 ## LangGraph version (`langgraph_agent/`)
@@ -233,7 +249,8 @@ It is not worth it for one linear LLM call followed by checks, and it does not r
 - The model price table is maintained by hand.
 - Documents are processed one at a time. Higher volume would need batching and concurrency.
 - A misread invoice number of an unknown look can pass the first time: only a person can correct it, then the memory watches for it.
-- Human review is a command line, not a web interface. In the LangGraph version a person can only approve or reject; corrections go through `review`.
+- In the LangGraph version a person can only approve or reject; corrections go through the review page or the `review` command.
+- The review page has one shared password, no user accounts or roles, and it is not deployed yet.
 - The Claude extractor is tested against a fake server only, never yet against the real API.
 
 ## Layout
@@ -252,11 +269,12 @@ invoice_agent/
   importing.py    Import of vendors, purchase orders and receipts (CSV, PDF)
   memory.py       What was learned about each vendor
   review.py       Human corrections and decisions
+  web/            Review page (FastAPI, templates, background reader)
   pipeline.py     Orchestration and decision
   evaluate.py     Evaluation against the reference set, regression detection
   cli.py          Command line
 data/             Invoices, expected results, vendors, purchase orders
 scripts/          Test invoice generation and live demo
 langgraph_agent/  Same agent as a LangGraph graph (graphe.py) + example script (__main__.py)
-tests/            320 pytest tests (no LLM calls)
+tests/            379 pytest tests (no LLM calls)
 ```

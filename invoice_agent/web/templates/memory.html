@@ -1,0 +1,30 @@
+{% set section = "memory" %}
+{% extends "base.html" %}
+{% block title %}Vendor memory{% endblock %}
+{% block main %}
+<div class="page narrow">
+  <h1>Vendor memory</h1>
+  <p class="lead">What your corrections taught the agent. It uses them to read the next invoices, never to relax a check.</p>
+  {% for vendor, items in vendors.items() %}
+  <section class="vendor-memory">
+    <h2>{{ vendor }}</h2>
+    <ul>
+    {% for c in items %}
+      <li>
+        <div>
+          <p><strong>{{ LABELS[c.field] }}</strong>
+            {% if c.printed_text %}“{{ c.printed_text }}” means <b class="code">{{ c.correct_value }}</b>
+            {% else %}<s class="code">{{ c.read_value or "nothing" }}</s> should be <b class="code">{{ c.correct_value }}</b>{% endif %}</p>
+          {% if c.note %}<p>{{ c.note }}</p>{% endif %}
+          <p class="meta"><a href="/invoices/{{ c.transaction_id }}">Invoice {{ c.transaction_id }}</a>, by {{ c.author }} on {{ (c.created_at|string)[:10] }}</p>
+        </div>
+        <form method="post" action="/memory/{{ c.id }}/forget"><button class="quiet">Forget</button></form>
+      </li>
+    {% endfor %}
+    </ul>
+  </section>
+  {% else %}
+  <p class="none">Nothing yet. Correct a date or an invoice number, and it will appear here.</p>
+  {% endfor %}
+</div>
+{% endblock %}

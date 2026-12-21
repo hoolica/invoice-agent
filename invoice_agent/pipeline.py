@@ -56,9 +56,10 @@ class Pipeline:
     results_dir: Path = config.OUTPUT_DIR / "results"
     write_results: bool = True
 
-    def process(self, pdf_path: Path) -> dict:
+    def process(self, pdf_path: Path, run_id: str | None = None) -> dict:
+        """run_id: makes it safe to start the same document again after a crash (see Store.save)."""
         pdf_path = Path(pdf_path)
-        tx = self.new_tx(pdf_path)
+        tx = self.new_tx(pdf_path) | ({"run_id": run_id} if run_id else {})
 
         # 1. Extraction
         try:
@@ -123,10 +124,12 @@ class Pipeline:
         return tx["status"], issues, vm
 
     def new_tx(self, pdf_path: Path) -> dict:
-        """Log row for one document, before its outcome is known."""
+        """Log row for one document, before its outcome is known. Also keeps a copy of the file for the review."""
+        content = pdf_path.read_bytes()
+        self.store.save_document(pdf_path.name, content)
         return {
             "file_name": pdf_path.name,
-            "file_sha256": hashlib.sha256(pdf_path.read_bytes()).hexdigest(),
+            "file_sha256": hashlib.sha256(content).hexdigest(),
             "extractor": self.extractor.name,
             "model": self.extractor.model,
             "prompt_version": PROMPT_VERSION,

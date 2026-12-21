@@ -1,0 +1,113 @@
+{% set section = "invoices" %}
+{% extends "base.html" %}
+{% block title %}{{ inv.vendor_name if inv else tx.file_name }}{% endblock %}
+{% macro field(f) %}
+<div class="field {% if f.problems %}wrong{% endif %}" id="f-{{ f.name }}">
+  {% if f.choices and open %}
+  <fieldset>
+    <legend>{{ f.label }} <span class="printed">printed “{{ f.printed }}”</span></legend>
+    {% for c in f.choices %}
+    <label class="choice"><input type="radio" name="{{ f.name }}_choice" value="{{ c }}" {% if typed.get(f.name ~ "_choice") == c %}checked{% endif %}> {{ c }}</label>
+    {% endfor %}
+    <label class="choice"><input type="radio" name="{{ f.name }}_choice" value="other" {% if typed.get(f.name ~ "_choice") == "other" %}checked{% endif %}> other
+      <input name="{{ f.name }}_other" placeholder="YYYY-MM-DD" aria-label="Other {{ f.label|lower }}" value="{{ typed.get(f.name ~ "_other", '') }}"></label>
+  </fieldset>
+  {% else %}
+  <label for="i-{{ f.name }}">{{ f.label }}{% if f.printed and f.printed != f.value %} <span class="printed">printed “{{ f.printed }}”</span>{% endif %}</label>
+  {% if open %}
+  <input id="i-{{ f.name }}" name="{{ f.name }}" value="{{ f.value }}" data-read="{{ f.read }}" autocomplete="off"
+         {% if f.name.endswith("_amount") or f.name in ("subtotal", "total") %}inputmode="decimal" class="num"{% endif %}
+         {% if f.problems %}aria-describedby="p-{{ f.name }}"{% endif %}>
+  {% else %}<output id="i-{{ f.name }}">{{ f.value or "–" }}</output>{% endif %}
+  {% endif %}
+  {% if f.problems %}<ul class="own" id="p-{{ f.name }}">{% for p in f.problems %}<li>{{ p.message }}</li>{% endfor %}</ul>{% endif %}
+</div>
+{% endmacro %}
+
+{% block main %}
+<div class="review">
+  <section class="paper" aria-label="Document">
+    {% if doc %}
+      {% if pages %}{% for n in range(1, pages + 1) %}
+      <img src="/invoices/{{ tx.id }}/page/{{ n }}.png" alt="Page {{ n }} of {{ tx.file_name }}" {% if n > 1 %}loading="lazy"{% endif %}>
+      {% endfor %}{% else %}<img src="/invoices/{{ tx.id }}/file" alt="{{ tx.file_name }}">{% endif %}
+    {% else %}<p class="none">This document cannot be displayed.</p>{% endif %}
+  </section>
+
+  <section class="desk" aria-label="Review">
+    <div class="head">
+      <p><span class="status {{ tx.status }}">{{ STATUS[tx.status] }}</span>
+        {% if next_id %}<a class="next" href="/invoices/{{ next_id }}">Next to review</a>{% endif %}</p>
+      <h1>{{ inv.vendor_name if inv else tx.file_name }}</h1>
+      {% if inv %}<p class="sum">{{ inv.total|amount }} {{ inv.currency }} <span class="code">{{ inv.invoice_number or "" }}</span></p>{% endif %}
+    </div>
+
+    {% if error %}<p class="notice bad" role="alert">{{ error }}</p>{% endif %}
+    {% if learned %}<p class="notice good">Remembered for this vendor: {% for c in learned %}{{ LABELS[c.field]|lower }}{{ ", " if not loop.last }}{% endfor %}. <a href="/memory">See the memory</a></p>{% endif %}
+
+    {% if tx.error %}
+    <div class="problems"><h2>This document was not read</h2><p>{{ tx.error }}</p>
+      {% if doc %}<form method="post" action="/invoices/{{ tx.id }}/retry"><button class="main">Try again</button></form>{% endif %}</div>
+    {% endif %}
+
+    {% if problems %}
+    <div class="problems">
+      <h2>{% if open %}What to check{% elif tx.status == "APPROVED" %}Accepted by a person{% else %}Problems{% endif %}</h2>
+      <ul>{% for p in problems %}<li>{% if p.field in LABELS %}<a href="#f-{{ p.field }}">{{ p.message }}</a>{% else %}{{ p.message }}{% endif %}</li>{% endfor %}</ul>
+    </div>
+    {% endif %}
+    {% if remarks %}<details class="remarks"><summary>{{ remarks|length }} remark{{ "s" if remarks|length > 1 }} that did not stop the invoice</summary>
+      <ul>{% for r in remarks %}<li>{{ r.message }}</li>{% endfor %}</ul></details>{% endif %}
+
+    {% if inv %}
+    <form method="post" id="fields" class="fields" action="/invoices/{{ tx.id }}">
+      <input type="hidden" name="version" value="{{ version }}">
+      {% for group, items in groups.items() %}
+      <h2>{{ group }}</h2>
+      <div class="grid">{% for f in items if not f.empty %}{{ field(f) }}{% endfor %}</div>
+      {% if open and items|selectattr("empty")|list %}
+      <details class="more"><summary>Not on this invoice: {% for f in items if f.empty %}{{ f.label }}{{ ", " if not loop.last }}{% endfor %}</summary>
+        <div class="grid">{% for f in items if f.empty %}{{ field(f) }}{% endfor %}</div></details>
+      {% endif %}
+      {% endfor %}
+
+      {% if inv.line_items %}
+      <h2>Lines</h2>
+      <div class="scroll"><table class="lines">
+        <thead><tr><th>Description</th><th class="num">Qty</th><th class="num">Price</th><th class="num">Amount</th></tr></thead>
+        <tbody>{% for l in inv.line_items %}<tr><td>{{ l.description }}</td><td class="num">{{ "%g"|format(l.quantity) if l.quantity is not none else "–" }}</td><td class="num">{{ l.unit_price|amount or "–" }}</td><td class="num">{{ l.amount|amount }}</td></tr>{% endfor %}</tbody>
+      </table></div>
+      {% endif %}
+
+      {% if open %}
+      <div class="learn" id="learn">
+        <label for="note">Where is the right value? <span class="printed">Optional, helps the next reading</span></label>
+        <input id="note" name="note" maxlength="200" value="{{ typed.get('note', '') }}" placeholder="The invoice number is after the word Folio">
+        <label class="choice"><input type="checkbox" name="no_learn" {% if typed.get("no_learn") %}checked{% endif %}> The document itself is wrong: do not learn from this correction</label>
+      </div>
+      {% if new_vendor %}
+      <details class="vendor" {% if typed.get("vendor_id") %}open{% endif %}><summary>Add {{ inv.vendor_name }} to the vendors</summary>
+        <div class="grid">
+          <div class="field"><label for="vendor_id">Identifier</label><input id="vendor_id" name="vendor_id" value="{{ typed.get('vendor_id', new_vendor.id) }}"></div>
+          <div class="field"><label for="province">Province or state</label><input id="province" name="province" maxlength="2" value="{{ typed.get('province', new_vendor.province) }}"></div>
+          <div class="field"><label for="country">Country</label><input id="country" name="country" maxlength="2" value="{{ typed.get('country', new_vendor.country) }}"></div>
+        </div>
+        <button name="action" value="add_vendor">Add the vendor and check again</button>
+      </details>
+      {% endif %}
+      <div class="actions">
+        <button class="main" id="save" name="action" value="correct">Save corrections</button>
+        <button name="action" value="approve" class="yes">{% if problems %}Approve anyway{% else %}Approve{% endif %}</button>
+        <button name="action" value="reject" class="no">Reject</button>
+        <button name="action" value="recheck" class="quiet" title="After adding a purchase order or a receipt">Check again</button>
+      </div>
+      {% endif %}
+    </form>
+    {% endif %}
+
+    {% if history %}<h2>History</h2><ul class="history">{% for h in history %}<li>{{ h.message }}</li>{% endfor %}</ul>{% endif %}
+    <p class="meta">{{ tx.file_name }}{% if doc %} (<a href="/invoices/{{ tx.id }}/file" target="_blank" rel="noopener">open the file</a>){% endif %}.
+      {% if tx.model == "mock" %}Simulated reading{% else %}Read by {{ tx.model }}{% endif %} on {{ (tx.processed_at|string)[:10] }}{% if tx.latency_ms %} in {{ "%.1f"|format(tx.latency_ms / 1000) }} s{% endif %}{% if tx.cost_usd %}, US${{ "%.4f"|format(tx.cost_usd) }}{% endif %}.</p>
+  </section>
+</div>
+{% endblock %}
