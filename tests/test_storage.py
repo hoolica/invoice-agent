@@ -101,3 +101,55 @@ def test_reset_is_refused_on_a_remote_database():
 
 def test_password_never_appears_in_the_display_name():
     assert "secret" not in Store("postgresql://u:secret@db.example.com/prod", create=False).label
+
+
+# --- Two uses: extract the data only, or verify against orders and receipts ---
+
+def test_old_database_gets_the_mode_column(store_url):
+    """A database made by the previous version opens without --reset; what it holds was verified."""
+    s = Store(store_url)
+    s.save(tx(s), row())
+    s.save_document("a.pdf", b"%PDF-1.4 a", queue=True)
+    with s.engine.begin() as c:
+        for table in ("transactions", "documents"):
+            c.exec_driver_sql(f"ALTER TABLE {table} DROP COLUMN mode")
+    s.close()
+    s = Store(store_url)
+    assert [r["mode"] for r in s.query("SELECT mode FROM transactions")] == ["verify"]
+    assert [d["mode"] for d in s.waiting_documents()] == ["verify"]
+    s.close()
+
+
+def test_queue_keeps_the_mode(empty_store):
+    empty_store.save_document("a.pdf", b"%PDF-1.4 a", queue=True, mode="extract")
+    empty_store.save_document("b.pdf", b"%PDF-1.4 b", queue=True)
+    assert {d["name"]: d["mode"] for d in empty_store.waiting_documents()} == {"a.pdf": "extract", "b.pdf": "verify"}
+
+
+def test_unknown_mode_is_refused(empty_store):
+    with pytest.raises(ValueError):
+        empty_store.save_document("a.pdf", b"%PDF-1.4 a", queue=True, mode="Extract")
+
+
+def test_extracted_invoices_use_up_nothing(store):
+    """Data captured for the books is not a payment: the order and the no-PO limit stay untouched."""
+    po = store.query("""SELECT p.po_number FROM purchase_orders p JOIN po_lines l ON l.po_number = p.po_number
+                        WHERE p.status = 'OPEN' ORDER BY p.po_number""")[0]["po_number"]
+    line = store.order_lines(po)[0]
+    store.save(tx(store, mode="extract"), row(invoice_number="E-1", po_number=po, net_amount=100.0,
+                                             lines=[(line.line_no, 1)]))
+    store.save(tx(store, mode="extract"), row(invoice_number="E-2", net_amount=100.0))
+    assert store.approved_on_po(po) == 0
+    assert store.approved_without_po("V001", 30) == 0
+    assert store.order_lines(po)[0].billed == 0
+    store.save(tx(store), row(invoice_number="V-1", po_number=po, net_amount=100.0, lines=[(line.line_no, 1)]))
+    assert store.approved_on_po(po) == 100
+    assert store.order_lines(po)[0].billed == 1
+
+
+def test_invoice_carries_its_mode(store):
+    tx_id = store.save(tx(store, mode="extract"), row())
+    assert store.invoice(tx_id)["mode"] == "extract"
+    store.update_invoice(tx_id, row(status="NEEDS_REVIEW"), mode="verify")
+    assert store.invoice(tx_id)["mode"] == "verify"
+    assert store.query("SELECT mode FROM transactions WHERE id = :i", i=tx_id)[0]["mode"] == "verify"

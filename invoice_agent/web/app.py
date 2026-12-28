@@ -11,19 +11,20 @@ import os
 import re
 import secrets
 from contextlib import asynccontextmanager
+from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from .. import config, review
+from .. import config, export, review
 from ..dates import readings
 from ..extractors import BaseExtractor
 from ..importing import import_path
-from ..pipeline import APPROVED, FAILED, REJECTED, REVIEW, Pipeline
+from ..pipeline import APPROVED, EXTRACT, FAILED, REJECTED, REVIEW, VERIFY, Pipeline
 from ..schema import Invoice
 from ..storage import Store
 from . import documents
@@ -34,6 +35,11 @@ LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
 MAX_REQUEST_MB = 60
 PAGE_ROWS = 200
 STATUS = {REVIEW: "Needs review", APPROVED: "Approved", REJECTED: "Rejected", FAILED: "Not read"}
+# Extraction only: same decisions, other words (nothing is paid, the data is ready for the books or not)
+WORDS = {VERIFY: STATUS, EXTRACT: {REVIEW: "Check", APPROVED: "Ready", REJECTED: "Discarded", FAILED: "Not read"}}
+MODES = {VERIFY: "Verify", EXTRACT: "Extract"}
+EXPORTS = {"invoices.csv": (export.invoices_csv, "text/csv"), "lines.csv": (export.lines_csv, "text/csv"),
+           "invoices.json": (export.as_json, "application/json")}
 GROUPS = {
     "Vendor": ("vendor_name", "vendor_address", "vendor_gst_number", "vendor_qst_number"),
     "Invoice": ("invoice_number", "invoice_date", "due_date", "po_number", "currency"),
@@ -144,20 +150,33 @@ def create_app(store: Store, extractor: str | BaseExtractor | None = None, passw
         last = store.query("SELECT COUNT(*) AS n, MAX(id) AS id FROM transactions")[0]
         return {"waiting": len(store.waiting_documents()), "done": last["n"], "last": last["id"], "paused": bool(reader.problem)}
 
-    def home(request: Request, status: str | None = None, notices: list | None = None, code: int = 200):
-        counts = {r["status"]: r["documents"] for r in store.query("SELECT * FROM v_status_summary")}
-        where = "WHERE t.status = :s" if status in STATUS else ""
+    def home(request: Request, status: str | None = None, notices: list | None = None, code: int = 200,
+             mode: str = VERIFY):
+        counts: dict[str, dict[str, int]] = {m: {} for m in MODES}
+        for r in store.query("SELECT mode, status, COUNT(*) AS n FROM transactions GROUP BY mode, status"):
+            counts.setdefault(r["mode"], {})[r["status"]] = r["n"]
+        where = "AND t.status = :s" if status in STATUS else ""
         rows = store.query(f"""SELECT t.id, t.file_name, t.status, t.error, i.vendor_name, i.invoice_number,
                                       i.invoice_date, i.total, i.currency, i.issues_json
-                               FROM transactions t LEFT JOIN invoices i ON i.transaction_id = t.id {where}
+                               FROM transactions t LEFT JOIN invoices i ON i.transaction_id = t.id
+                               WHERE t.mode = :m {where}
                                ORDER BY CASE t.status WHEN 'NEEDS_REVIEW' THEN 0 ELSE 1 END, t.id DESC
-                               LIMIT {PAGE_ROWS}""", **({"s": status} if where else {}))
+                               LIMIT {PAGE_ROWS}""", m=mode, **({"s": status} if where else {}))
         rows = [{**r, "reasons": reasons(r)} for r in rows]
         return templates.TemplateResponse(request, "home.html", {
-            "rows": rows, "counts": counts, "total": sum(counts.values()), "status": status if where else None,
-            "waiting": store.waiting_documents(), "current": reader.current, "problem": reader.problem,
-            "notices": notices or [], "snapshot": snapshot(), "extractor": extractor_name(),
+            "rows": rows, "counts": counts[mode], "total": sum(counts[mode].values()),
+            "status": status if where else None, "mode": mode, "here": list_url(mode), "STATUS": WORDS[mode],
+            "to_do": {m: counts[m].get(REVIEW, 0) for m in MODES},
+            "waiting": [d for d in store.waiting_documents() if d["mode"] == mode], "current": reader.current,
+            "waiting_elsewhere": sum(d["mode"] != mode for d in store.waiting_documents()),
+            "problem": reader.problem, "notices": notices or [], "snapshot": snapshot(), "extractor": extractor_name(),
             "has_vendors": bool(store.vendors()), "limit": PAGE_ROWS}, status_code=code)
+
+    def mode_of(value: str | None) -> str:
+        return value if value in MODES else VERIFY
+
+    def list_url(mode: str) -> str:
+        return "/" if mode == VERIFY else f"/?mode={mode}"
 
     def extractor_name() -> str:
         return extractor.name if isinstance(extractor, BaseExtractor) else (extractor or config.DEFAULT_EXTRACTOR)
@@ -169,16 +188,16 @@ def create_app(store: Store, extractor: str | BaseExtractor | None = None, passw
         return [i["message"] for i in sorted(issues, key=lambda i: i["severity"] != "CRITICAL")]
 
     @app.get("/")
-    def index(request: Request, status: str | None = None):
-        return home(request, status)
+    def index(request: Request, status: str | None = None, mode: str | None = None):
+        return home(request, status, mode=mode_of(mode))
 
     @app.get("/state")
     def state():
         return JSONResponse(snapshot(), headers={"Cache-Control": "no-store"})
 
     @app.post("/documents")
-    def upload(request: Request, files: list[UploadFile] = File(...)):
-        notices = []
+    def upload(request: Request, files: list[UploadFile] = File(...), mode: str = Form(VERIFY)):
+        mode, notices = mode_of(mode), []
         for f in files:
             content = f.file.read(documents.MAX_FILE_MB * 1024 * 1024 + 1)
             label = one_line(f.filename)[:100] or "file"
@@ -187,20 +206,52 @@ def create_app(store: Store, extractor: str | BaseExtractor | None = None, passw
             except documents.BadDocument as exc:
                 notices.append(f"{label} was not added: {exc}.")
                 continue
-            outcome = store.save_document(name, content, queue=True)
+            outcome = store.save_document(name, content, queue=True, mode=mode)
             if outcome != "queued":
-                notices.append(f"{label} was not added: " + ("already waiting." if outcome == "waiting" else "already read."))
+                notices.append(f"{label} was not added: {not_added(outcome, content, mode)}.")
         reader.wake()
-        return home(request, notices=notices, code=400) if notices else RedirectResponse("/", 303)
+        return home(request, notices=notices, code=400, mode=mode) if notices else RedirectResponse(list_url(mode), 303)
+
+    def read_in(content: bytes) -> str | None:
+        """Tab where a file already read is: one invoice exists once, in one mode."""
+        last = store.query("SELECT mode FROM transactions WHERE file_sha256 = :s ORDER BY id DESC LIMIT 1",
+                           s=hashlib.sha256(content).hexdigest())
+        return last[0]["mode"] if last else None
+
+    def not_added(outcome: str, content: bytes, mode: str) -> str:
+        if outcome == "waiting":
+            return "already waiting"
+        where = read_in(content)
+        return f"already read in the {MODES[where]} tab" if where and where != mode else "already read"
 
     @app.post("/samples")
-    def samples():
+    def samples(request: Request, mode: str = Form(VERIFY)):
         """Fictional vendors, orders and invoices, to try the page."""
+        mode = mode_of(mode)
         import_path(store, config.DATA_DIR)
+        elsewhere = 0
         for path in config.list_documents(config.DATA_DIR / "invoices"):
-            store.save_document(path.name, path.read_bytes(), queue=True)
+            content = path.read_bytes()
+            if store.save_document(path.name, content, queue=True, mode=mode) == "known":
+                elsewhere += read_in(content) not in (None, mode)
         reader.wake()
-        return RedirectResponse("/", 303)
+        if elsewhere:
+            other = MODES[EXTRACT if mode == VERIFY else VERIFY]
+            return home(request, mode=mode, code=400, notices=[
+                f"{elsewhere} sample invoice{'s were' if elsewhere > 1 else ' was'} already read in the {other} tab. "
+                f"Each invoice exists once: {'send them to verification from there' if mode == VERIFY else 'see them there'}."])
+        return RedirectResponse(list_url(mode), 303)
+
+    @app.get("/export/{name}")
+    def download(name: str, mode: str | None = None):
+        """Invoices ready for the books: Ready ones (extraction) or Approved ones (verification)."""
+        if name not in EXPORTS:
+            raise HTTPException(404, "No such export.")
+        mode, (write, mime) = mode_of(mode), EXPORTS[name]
+        stem, ext = name.rsplit(".", 1)
+        today = date.today().isoformat()
+        return Response(write(export.ready(store, mode)), media_type=f"{mime}; charset=utf-8", headers={
+            "Content-Disposition": f'attachment; filename="{stem}-{mode}-{today}.{ext}"', "Cache-Control": "no-store"})
 
     @app.post("/resume")
     def resume():
@@ -233,16 +284,19 @@ def create_app(store: Store, extractor: str | BaseExtractor | None = None, passw
         inv = Invoice(**json.loads(row["data_json"])) if row else None
         issues = json.loads(row["issues_json"]) if row else []
         problems = [i for i in issues if i["severity"] in ("CRITICAL", "ERROR")]
-        others = store.query("""SELECT id FROM transactions WHERE status = 'NEEDS_REVIEW' AND id <> :i
-                                ORDER BY CASE WHEN id < :i THEN 0 ELSE 1 END, id DESC LIMIT 1""", i=tx_id)
+        others = store.query("""SELECT id FROM transactions WHERE status = 'NEEDS_REVIEW' AND id <> :i AND mode = :m
+                                ORDER BY CASE WHEN id < :i THEN 0 ELSE 1 END, id DESC LIMIT 1""", i=tx_id, m=tx["mode"])
         return templates.TemplateResponse(request, "invoice.html", {
+            "mode": tx["mode"], "STATUS": WORDS[tx["mode"]], "list_url": list_url(tx["mode"]),
+            "can_verify": tx["mode"] == EXTRACT and tx["status"] in (APPROVED, REVIEW) and row is not None,
             "tx": tx, "inv": inv, "doc": doc, "pages": pages, "error": error,
             "problems": problems, "remarks": [i for i in issues if i["severity"] == "WARNING"],
             "history": [i for i in issues if i["severity"] == "INFO"],
             "groups": fields(inv, problems, typed or {}) if inv else {}, "open": tx["status"] == REVIEW,
             "version": version(row) if row else "", "typed": typed or {}, "next_id": others[0]["id"] if others else None,
             "learned": store.query("SELECT * FROM corrections WHERE transaction_id = :i AND learn = 1", i=tx_id),
-            "new_vendor": any(i["code"] == "UNKNOWN_VENDOR" for i in problems) and suggest_vendor(inv),
+            "new_vendor": tx["mode"] == VERIFY and any(i["code"] == "UNKNOWN_VENDOR" for i in problems)
+                          and suggest_vendor(inv),
         }, status_code=code)
 
     def fields(inv: Invoice, problems: list, typed: dict) -> dict[str, list[dict]]:
@@ -291,7 +345,7 @@ def create_app(store: Store, extractor: str | BaseExtractor | None = None, passw
                         raise ValueError("No field was changed.")
                     review.correct(checker, tx_id, changes, form.get("note", "").strip()[:200] or None,
                                    "no_learn" not in form, author)
-                elif action in ("approve", "recheck", "add_vendor") and changes:
+                elif action in ("approve", "recheck", "add_vendor", "verify") and changes:
                     names = ", ".join(LABELS[f] for f in changes)
                     raise ValueError(f"You changed {names}. Save the corrections first, or reload the page to drop them.")
                 elif action == "approve":
@@ -300,6 +354,8 @@ def create_app(store: Store, extractor: str | BaseExtractor | None = None, passw
                                             "Read them, then approve again if you accept them.", code=409)
                 elif action == "reject":
                     review.reject(checker, tx_id, author)
+                elif action == "verify":
+                    review.to_verification(checker, tx_id, author)
                 elif action == "recheck":
                     review.recheck(checker, tx_id)
                 elif action == "add_vendor":
@@ -315,10 +371,10 @@ def create_app(store: Store, extractor: str | BaseExtractor | None = None, passw
 
     @app.post("/invoices/{tx_id}/retry")
     def retry(tx_id: int):
-        doc = file_of(tx_id)
-        store.save_document(doc["name"], doc["content"], queue=True)
+        doc, mode = file_of(tx_id), transaction(tx_id)["mode"]
+        store.save_document(doc["name"], doc["content"], queue=True, mode=mode)
         reader.resume()
-        return RedirectResponse("/", 303)
+        return RedirectResponse(list_url(mode), 303)
 
     @app.get("/invoices/{tx_id}/page/{number}.png")
     def page(tx_id: int, number: int):

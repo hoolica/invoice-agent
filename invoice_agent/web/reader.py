@@ -66,12 +66,12 @@ class Reader:
                 path = Path(folder) / doc["name"]
                 path.write_bytes(self.store.document(doc["sha256"])["content"])
                 try:
-                    result = pipeline.process(path, run_id=doc["run_id"])
+                    result = pipeline.process(path, run_id=doc["run_id"], mode=doc["mode"])
                     if result.get("fatal"):
                         self.problem = result["error"]
                 except Exception as exc:  # noqa: BLE001: one bad document must not block the others
                     print(f"{doc['name']}: {type(exc).__name__}: {exc}", file=sys.stderr)
-                    self.store.save(pipeline.new_tx(path) | {
+                    self.store.save(pipeline.new_tx(path, doc["mode"]) | {
                         "run_id": doc["run_id"], "status": FAILED, "error": f"Unexpected error ({type(exc).__name__})"}, None)
         finally:
             self.current = None

@@ -403,3 +403,117 @@ def test_never_open_to_others_without_a_password(empty_store, monkeypatch, passw
     monkeypatch.setenv("WEB_PASSWORD", password) if password is not None else monkeypatch.delenv("WEB_PASSWORD", raising=False)
     with pytest.raises(ValueError, match="WEB_PASSWORD"):
         serve(empty_store, "mock", "0.0.0.0", 0)
+
+
+# --- Two uses: extract the data, or verify before paying ---
+
+def extract(c, *files):
+    return c.post("/documents", data={"mode": "extract"}, files=[("files", f) for f in files])
+
+
+def test_extract_tab_reads_in_extract_mode(store):
+    with client(store, Script({}, {"qst_amount": 1.0, "invoice_number": "B"})) as c:
+        r = extract(c, ("a.pdf", pdf(1)), ("b.pdf", pdf(2)))
+        assert r.status_code == 200 and str(r.url).endswith("/?mode=extract")
+        wait(c, 2)
+        assert {r["mode"] for r in store.query("SELECT mode FROM transactions")} == {"extract"}
+        page = c.get("/?mode=extract").text
+        assert '"status APPROVED">Ready<' in page and '"status NEEDS_REVIEW">Check<' in page
+        assert "Needs review" not in page
+        assert "No invoice yet" in c.get("/").text  # the verification tab has none
+        assert ">Extract the data<" in page and 'name="mode" value="extract"' in page
+
+
+def test_unknown_mode_falls_back_to_verification(store):
+    with client(store, Script({})) as c:
+        assert 'name="mode" value="verify"' in c.get("/?mode=<b>").text
+        c.post("/documents", data={"mode": "pay-everything"}, files=[("files", ("a.pdf", pdf(1)))])
+        wait(c, 1)
+        assert store.query("SELECT mode FROM transactions")[0]["mode"] == "verify"
+
+
+def test_extracted_invoice_page(store):
+    """No vendor list, no order: the person checks the figures, then marks the data ready."""
+    with client(store, Script({"qst_amount": 1.0})) as c:
+        extract(c, ("a.pdf", pdf(1)))
+        wait(c, 1)
+        page = c.get("/invoices/1").text
+        assert "Mark as ready" in page or "Ready anyway" in page
+        assert "Discard" in page and "Send to verification" in page
+        assert "Check again" not in page and "to the vendors" not in page
+        r = c.post("/invoices/1", data=form(c, 1, action="approve"))
+        assert r.status_code == 200 and status(store, 1) == "APPROVED" and "Ready" in r.text
+        assert "Send to verification" in r.text  # still possible once ready
+
+
+def test_send_to_verification_once(store):
+    with client(store, Script({})) as c:
+        extract(c, ("a.pdf", pdf(1)))
+        wait(c, 1)
+        page = c.get("/invoices/1").text
+        version = re.search(r'name="version" value="(\w+)"', page)[1]
+        r = c.post("/invoices/1", data={"version": version, "action": "verify"})
+        assert r.status_code == 200 and store.invoice(1)["mode"] == "verify"
+        assert "Send to verification" not in r.text and "Approved" in r.text  # 01 is a clean invoice
+        again = c.post("/invoices/1", data={"version": version, "action": "verify"})  # double click
+        assert again.status_code == 409 and store.invoice(1)["mode"] == "verify"
+        assert c.get("/state").json()["done"] == 1  # the document was not read again
+
+
+def test_export_downloads(store):
+    with client(store, Script({}, {"qst_amount": 1.0, "invoice_number": "B"}, {"invoice_number": "=cmd|' /C calc'!A0"})) as c:
+        extract(c, ("a.pdf", pdf(1)), ("b.pdf", pdf(2)), ("c.pdf", pdf(3)))
+        wait(c, 3)
+        page = c.get("/?mode=extract").text
+        assert "/export/invoices.csv?mode=extract" in page
+        r = c.get("/export/invoices.csv?mode=extract")
+        assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
+        assert "attachment" in r.headers["content-disposition"] and "invoices-extract-" in r.headers["content-disposition"]
+        text = r.content.decode("utf-8-sig")
+        assert len(text.strip().splitlines()) == 3  # header + the 2 ready invoices; the one to check waits
+        assert c.get("/export/lines.csv?mode=extract").status_code == 200
+        assert json.loads(c.get("/export/invoices.json?mode=extract").text)[0]["total"]
+        assert c.get("/export/invoices.csv?mode=verify").content.decode("utf-8-sig").count("\n") == 1
+        assert c.get("/export/secrets.txt").status_code == 404
+        hostile = [line for line in text.splitlines() if "calc" in line]
+        assert hostile and all(",'=cmd|" in line for line in hostile)  # shown as text, never run as a formula
+
+
+def test_failed_extraction_is_tried_again_as_an_extraction(store):
+    with client(store, Script(ExtractionError("no answer"), {})) as c:
+        extract(c, ("a.pdf", PDF))
+        wait(c, 1)
+        r = c.post("/invoices/1/retry")
+        assert str(r.url).endswith("/?mode=extract")
+        wait(c, 2)
+        assert store.query("SELECT mode FROM transactions WHERE id = 2")[0]["mode"] == "extract"
+
+
+def test_both_queues_are_read_in_order_with_their_mode(store):
+    with client(store, Script({}, {"invoice_number": "B"}, {"invoice_number": "C"})) as c:
+        extract(c, ("a.pdf", pdf(1)))
+        send(c, ("b.pdf", pdf(2)))
+        extract(c, ("c.pdf", pdf(3)))
+        wait(c, 3)
+        got = [(r["file_name"], r["mode"]) for r in store.query("SELECT file_name, mode FROM transactions ORDER BY id")]
+        assert got == [("a.pdf", "extract"), ("b.pdf", "verify"), ("c.pdf", "extract")]
+
+
+def test_a_file_read_in_the_other_tab_says_where_it_is(store):
+    with client(store, MockExtractor()) as c:
+        c.post("/samples", data={"mode": "extract"})
+        wait(c, 8)
+        r = c.post("/samples", data={"mode": "verify"})
+        assert r.status_code == 400 and "Extract tab" in r.text
+        r = send(c, ("01_fournitures_laval.pdf", (INVOICES / "01_fournitures_laval.pdf").read_bytes()))
+        assert r.status_code == 400 and "already read in the Extract tab" in r.text
+        assert c.get("/state").json()["done"] == 8
+
+
+def test_status_tabs_stay_in_their_mode(store):
+    with client(store, Script({}, {"qst_amount": 1.0, "invoice_number": "B"})) as c:
+        extract(c, ("a.pdf", pdf(1)), ("b.pdf", pdf(2)))
+        wait(c, 2)
+        page = c.get("/?mode=extract&status=NEEDS_REVIEW").text
+        assert 'href="/?mode=extract&amp;status=APPROVED"' in page and 'href="/?mode=extract"' in page
+        assert page.count('class="status NEEDS_REVIEW"') == 1 and 'class="status APPROVED"' not in page

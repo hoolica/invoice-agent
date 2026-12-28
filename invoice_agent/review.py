@@ -13,7 +13,7 @@ from datetime import date
 
 from .importing import parse_amount
 from .memory import can_learn, province_from_address
-from .pipeline import APPROVED, REJECTED, REVIEW, Pipeline, blocking, decide
+from .pipeline import APPROVED, EXTRACT, REJECTED, REVIEW, VERIFY, Pipeline, blocking, decide
 from .schema import Invoice
 from .storage import Store, vendors_t
 
@@ -48,10 +48,11 @@ def _info(code: str, message: str, field: str | None = None) -> dict:
     return {"code": code, "severity": "INFO", "message": message, "field": field}
 
 
-def _save(pipeline: Pipeline, tx_id: int, inv: Invoice, status: str, issues: list, vm, trail: list[dict]) -> list[dict]:
+def _save(pipeline: Pipeline, tx_id: int, inv: Invoice, status: str, issues: list, vm, trail: list[dict],
+          mode: str, new_mode: str | None = None) -> list[dict]:
     issues = [i.to_dict() for i in issues] + trail
     vendor_id = vm.vendor.vendor_id if vm.vendor else None
-    pipeline.store.update_invoice(tx_id, pipeline.invoice_row(inv, vendor_id, status, issues))
+    pipeline.store.update_invoice(tx_id, pipeline.invoice_row(inv, vendor_id, status, issues, new_mode or mode), new_mode)
     return issues
 
 
@@ -84,7 +85,7 @@ def correct(pipeline: Pipeline, tx_id: int, changes: dict[str, str], note: str |
     values = {f: parse_field(f, v) for f, v in changes.items()}
     store = pipeline.store
     with store.transaction():
-        _, inv, old_issues = _waiting(store, tx_id)
+        row, inv, old_issues = _waiting(store, tx_id)
         trail = [i for i in old_issues if i["severity"] == "INFO"]
         corrections = []
         for field, value in values.items():
@@ -95,7 +96,7 @@ def correct(pipeline: Pipeline, tx_id: int, changes: dict[str, str], note: str |
             trail.append(_info("HUMAN_CORRECTION", f"{field}: {before} → {value}", field))
             corrections.append({"field": field, "read_value": None if before is None else str(before),
                                 "correct_value": None if value is None else str(value), "printed_text": printed})
-        issues, vm = pipeline.check(inv, exclude=tx_id)
+        issues, vm = pipeline.check(inv, exclude=tx_id, mode=row["mode"])
         status = decide(issues)
         learned = []
         for c in corrections:
@@ -106,40 +107,57 @@ def correct(pipeline: Pipeline, tx_id: int, changes: dict[str, str], note: str |
             store.add_correction(tx_id, vm.vendor.vendor_id if vm.vendor else None, c, note, useful,
                                  author or getpass.getuser())
             learned += [c["field"]] if useful else []
-        return Reviewed(status, _save(pipeline, tx_id, inv, status, issues, vm, trail), learned)
+        return Reviewed(status, _save(pipeline, tx_id, inv, status, issues, vm, trail, row["mode"]), learned)
 
 
 def recheck(pipeline: Pipeline, tx_id: int) -> Reviewed:
     """Same invoice, checks run again: a vendor, an order or a receipt was added since."""
     with pipeline.store.transaction():
-        _, inv, old = _waiting(pipeline.store, tx_id)
-        issues, vm = pipeline.check(inv, exclude=tx_id)
+        row, inv, old = _waiting(pipeline.store, tx_id)
+        issues, vm = pipeline.check(inv, exclude=tx_id, mode=row["mode"])
         status = decide(issues)
         trail = [i for i in old if i["severity"] == "INFO"]
-        return Reviewed(status, _save(pipeline, tx_id, inv, status, issues, vm, trail), [])
+        return Reviewed(status, _save(pipeline, tx_id, inv, status, issues, vm, trail, row["mode"]), [])
 
 
 def approve(pipeline: Pipeline, tx_id: int, author: str | None = None) -> Reviewed:
     """Accept the problems shown. If others appeared since, show them first instead of approving."""
     with pipeline.store.transaction():
-        _, inv, old = _waiting(pipeline.store, tx_id)
-        issues, vm = pipeline.check(inv, exclude=tx_id)
+        row, inv, old = _waiting(pipeline.store, tx_id)
+        issues, vm = pipeline.check(inv, exclude=tx_id, mode=row["mode"])
         trail = [i for i in old if i["severity"] == "INFO"]
         status = decide(issues)
         if status != REJECTED:
             unseen = blocking([i.to_dict() for i in issues], seen=old)
             status = REVIEW if unseen else APPROVED
         if status != REVIEW:
-            trail.append(_info("HUMAN_DECISION", f"approved by {author or getpass.getuser()}"))
-        return Reviewed(status, _save(pipeline, tx_id, inv, status, issues, vm, trail), [])
+            done = "marked ready" if row["mode"] == EXTRACT else "approved"
+            trail.append(_info("HUMAN_DECISION", f"{done} by {author or getpass.getuser()}"))
+        return Reviewed(status, _save(pipeline, tx_id, inv, status, issues, vm, trail, row["mode"]), [])
 
 
 def reject(pipeline: Pipeline, tx_id: int, author: str | None = None) -> Reviewed:
     with pipeline.store.transaction():
-        _, inv, _ = _waiting(pipeline.store, tx_id)
-        issues, vm = pipeline.check(inv, exclude=tx_id)
-        trail = [_info("HUMAN_DECISION", f"rejected by {author or getpass.getuser()}")]
-        return Reviewed(REJECTED, _save(pipeline, tx_id, inv, REJECTED, issues, vm, trail), [])
+        row, inv, _ = _waiting(pipeline.store, tx_id)
+        issues, vm = pipeline.check(inv, exclude=tx_id, mode=row["mode"])
+        done = "discarded" if row["mode"] == EXTRACT else "rejected"
+        trail = [_info("HUMAN_DECISION", f"{done} by {author or getpass.getuser()}")]
+        return Reviewed(REJECTED, _save(pipeline, tx_id, inv, REJECTED, issues, vm, trail, row["mode"]), [])
+
+
+def to_verification(pipeline: Pipeline, tx_id: int, author: str | None = None) -> Reviewed:
+    """Data extracted for the books now has to be paid: every check, on the same data. No new reading."""
+    store = pipeline.store
+    with store.transaction():
+        row = store.invoice(tx_id)
+        if row is None or row["mode"] != EXTRACT or row["status"] not in (APPROVED, REVIEW):
+            raise ValueError(f"no extracted invoice ready or waiting with number {tx_id}")
+        inv, old = Invoice(**json.loads(row["data_json"])), json.loads(row["issues_json"])
+        issues, vm = pipeline.check(inv, exclude=tx_id, mode=VERIFY)
+        status = decide(issues)
+        trail = [i for i in old if i["severity"] == "INFO"]
+        trail.append(_info("SENT_TO_VERIFICATION", f"sent to verification by {author or getpass.getuser()}"))
+        return Reviewed(status, _save(pipeline, tx_id, inv, status, issues, vm, trail, EXTRACT, VERIFY), [])
 
 
 def add_vendor(pipeline: Pipeline, tx_id: int, vendor_id: str, province: str | None = None,
@@ -148,6 +166,8 @@ def add_vendor(pipeline: Pipeline, tx_id: int, vendor_id: str, province: str | N
     store = pipeline.store
     with store.transaction():
         row, inv, _ = _waiting(store, tx_id)
+        if row["mode"] == EXTRACT:
+            raise ValueError("extracted data is not matched to the vendors: send it to verification first")
         if row["vendor_id"]:
             raise ValueError(f"this invoice already belongs to vendor {row['vendor_id']}")
         guess = province_from_address(inv.vendor_address)

@@ -29,6 +29,7 @@ COST = sa.Numeric(14, 6).with_variant(sa.Float(), "sqlite")
 LOCAL_HOSTS = {None, "", "localhost", "127.0.0.1", "::1"}
 LOCK_ID = 7_251_001  # arbitrary, identifies this application's PostgreSQL advisory lock
 PO_STATUSES = ("OPEN", "CLOSED", "TO_CONFIRM")
+MODES = ("verify", "extract")  # check against orders and receipts, or only capture the data
 
 meta = sa.MetaData()
 
@@ -88,6 +89,7 @@ transactions_t = sa.Table(
     sa.Column("api_attempts", sa.Integer), sa.Column("schema_repairs", sa.Integer),
     sa.Column("status", sa.Text, nullable=False),  # APPROVED | NEEDS_REVIEW | REJECTED | FAILED
     sa.Column("error", sa.Text),
+    sa.Column("mode", sa.Text, nullable=False, server_default="verify"),  # see MODES
 )
 invoices_t = sa.Table(
     "invoices", meta,
@@ -129,6 +131,7 @@ documents_t = sa.Table(  # the files themselves, to show them to the person who 
     sa.Column("content", sa.LargeBinary, nullable=False),
     sa.Column("run_id", sa.Text, unique=True),  # set by the web page: waiting until a transaction has this run_id
     sa.Column("added_at", sa.DateTime, nullable=False),
+    sa.Column("mode", sa.Text, nullable=False, server_default="verify"),  # how to read it once its turn comes
 )
 _live = sa.text("status <> 'REJECTED'")
 sa.Index("uq_live_invoice", invoices_t.c.vendor_key, invoices_t.c.invoice_key, unique=True,
@@ -202,10 +205,14 @@ class Store:
             existing = sa.inspect(c)
             for t in meta.sorted_tables:
                 if existing.has_table(t.name):
-                    missing = {col.name for col in t.columns} - {col["name"] for col in existing.get_columns(t.name)}
-                    if missing:
-                        raise RuntimeError(f"Database {self.label} was created by an older version "
-                                           f"(no {t.name}.{sorted(missing)[0]}). For demo data, use --reset.")
+                    have = {col["name"] for col in existing.get_columns(t.name)}
+                    for col in (col for col in t.columns if col.name not in have):
+                        if col.server_default is None:
+                            raise RuntimeError(f"Database {self.label} was created by an older version "
+                                               f"(no {t.name}.{col.name}). For demo data, use --reset.")
+                        # a column with a default value: older rows get it, nothing to erase
+                        c.exec_driver_sql(f"ALTER TABLE {t.name} ADD COLUMN "
+                                          f"{sa.schema.CreateColumn(col).compile(dialect=c.dialect)}")
             meta.create_all(c)
             for name, sql in VIEWS.items():
                 c.exec_driver_sql(f"CREATE VIEW IF NOT EXISTS {name} AS {sql}" if self.is_sqlite
@@ -273,7 +280,9 @@ class Store:
                    (SELECT SUM(r.quantity) FROM receipts r
                     WHERE r.po_number = l.po_number AND r.line_no = l.line_no) AS received,
                    (SELECT SUM(b.quantity) FROM invoice_lines b JOIN invoices i ON i.transaction_id = b.transaction_id
-                    WHERE b.po_number = l.po_number AND b.line_no = l.line_no AND i.status = 'APPROVED') AS billed
+                    JOIN transactions t ON t.id = i.transaction_id
+                    WHERE b.po_number = l.po_number AND b.line_no = l.line_no AND i.status = 'APPROVED'
+                      AND t.mode = 'verify') AS billed
             FROM po_lines l WHERE l.po_number = :po ORDER BY l.line_no""", po=po_number)
         return [OrderLine(r["line_no"], r["description"], *(units(r[k]) for k in (
             "quantity", "unit_price", "received", "billed"))) for r in rows]
@@ -338,15 +347,16 @@ class Store:
         return rows[0] if rows else None
 
     def approved_on_po(self, po_number: str) -> Decimal:
-        """Amounts before tax already approved on a purchase order."""
-        return cents(self.query("""SELECT SUM(net_amount) AS s FROM invoices
-                                   WHERE status = 'APPROVED' AND po_number = :po""", po=po_number)[0]["s"])
+        """Amounts before tax already approved on a purchase order. Data only extracted is not a payment."""
+        return cents(self.query("""SELECT SUM(i.net_amount) AS s FROM invoices i JOIN transactions t ON t.id = i.transaction_id
+                                   WHERE i.status = 'APPROVED' AND i.po_number = :po AND t.mode = 'verify'""",
+                                po=po_number)[0]["s"])
 
     def approved_without_po(self, vendor_id: str, days: int) -> Decimal:
         """Amounts before tax approved without a purchase order for a vendor over the last days."""
         i, t = invoices_t.c, transactions_t.c
         stmt = (sa.select(sa.func.sum(i.net_amount).label("s")).join_from(invoices_t, transactions_t)
-                .where(i.status == "APPROVED", i.vendor_id == vendor_id, i.po_number.is_(None),
+                .where(i.status == "APPROVED", i.vendor_id == vendor_id, i.po_number.is_(None), t.mode == "verify",
                        t.processed_at >= now_utc() - timedelta(days=days)))
         return cents(self._rows(stmt)[0]["s"])
 
@@ -383,10 +393,12 @@ class Store:
 
     # --- Documents ---
 
-    def save_document(self, name: str, content: bytes, queue: bool = False) -> str:
+    def save_document(self, name: str, content: bytes, queue: bool = False, mode: str = "verify") -> str:
         """Keep the file. queue: also put it in the reading queue, unless it was already read or is waiting.
 
         Returns queued | waiting | known (already read) | stored."""
+        if mode not in MODES:
+            raise ValueError(f"unknown mode {mode!r} (choices: {', '.join(MODES)})")
         sha = hashlib.sha256(content).hexdigest()
         with self.transaction() as c:
             where = documents_t.c.sha256 == sha
@@ -399,12 +411,12 @@ class Store:
             last = self.query("SELECT status FROM transactions WHERE file_sha256 = :s ORDER BY id DESC LIMIT 1", s=sha)
             if last and last[0]["status"] != "FAILED":
                 return "known"
-            c.execute(documents_t.update().where(where).values(run_id=uuid.uuid4().hex, added_at=now_utc()))
+            c.execute(documents_t.update().where(where).values(run_id=uuid.uuid4().hex, added_at=now_utc(), mode=mode))
             return "queued"
 
     def waiting_documents(self) -> list:
         """Queued files without a result yet. A crash loses nothing: they are still waiting after a restart."""
-        return self.query("""SELECT d.sha256, d.name, d.run_id FROM documents d
+        return self.query("""SELECT d.sha256, d.name, d.run_id, d.mode FROM documents d
                              LEFT JOIN transactions t ON t.run_id = d.run_id
                              WHERE d.run_id IS NOT NULL AND t.id IS NULL ORDER BY d.added_at, d.sha256""")
 
@@ -415,16 +427,21 @@ class Store:
     # --- Human review and memory ---
 
     def invoice(self, tx_id: int):
-        rows = self._rows(sa.select(invoices_t).where(invoices_t.c.transaction_id == tx_id))
+        """The invoice, with the mode of its transaction."""
+        rows = self._rows(sa.select(invoices_t, transactions_t.c.mode).join_from(invoices_t, transactions_t)
+                          .where(invoices_t.c.transaction_id == tx_id))
         return rows[0] if rows else None
 
-    def update_invoice(self, tx_id: int, invoice_row: dict) -> None:
-        """New content and status after a human review."""
+    def update_invoice(self, tx_id: int, invoice_row: dict, mode: str | None = None) -> None:
+        """New content and status after a human review. mode: when it moves from extraction to verification."""
+        if mode is not None and mode not in MODES:
+            raise ValueError(f"unknown mode {mode!r}")
         with self.transaction() as c:
             values, lines = self._invoice_values(tx_id, invoice_row)
             c.execute(invoice_lines_t.delete().where(invoice_lines_t.c.transaction_id == tx_id))
             c.execute(invoices_t.update().where(invoices_t.c.transaction_id == tx_id).values(**values))
-            c.execute(transactions_t.update().where(transactions_t.c.id == tx_id).values(status=values["status"]))
+            c.execute(transactions_t.update().where(transactions_t.c.id == tx_id)
+                      .values(status=values["status"], **({"mode": mode} if mode else {})))
             if lines:
                 c.execute(invoice_lines_t.insert(), lines)
 

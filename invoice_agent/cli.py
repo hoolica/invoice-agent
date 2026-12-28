@@ -1,4 +1,4 @@
-"""Command-line interface: import, po, process, web, review, memory, eval, annotate, report."""
+"""Command-line interface: import, po, process, export, web, review, memory, eval, annotate, report."""
 
 from __future__ import annotations
 
@@ -12,11 +12,14 @@ from . import config, review
 from .evaluate import DATASETS, DRAFT_KEY, DRAFT_TEXT, find_regressions, run_eval, save_report
 from .extractors import PURCHASE_ORDER, RECEIPT, BaseExtractor, get_extractor
 from .importing import import_path
-from .pipeline import Pipeline
+from .export import as_json, invoices_csv, lines_csv, ready
+from .pipeline import EXTRACT, VERIFY, Pipeline
 from .prompts import PROMPT_VERSION
 from .storage import Store
 
 ICONS = {"APPROVED": "✅", "NEEDS_REVIEW": "🟡", "REJECTED": "⛔", "FAILED": "❌"}
+# Extraction only: same decisions, other words (nothing is paid, the data is ready for the books or not)
+EXTRACT_WORDS = {"APPROVED": "READY", "NEEDS_REVIEW": "CHECK", "REJECTED": "DISCARDED", "FAILED": "FAILED"}
 
 
 def open_store(reset: bool = False) -> Store:
@@ -109,17 +112,21 @@ def cmd_process(args) -> int:
         return 1
 
     store = open_store(args.reset)
-    if not store.vendors():
+    mode = EXTRACT if args.extract_only else VERIFY
+    if mode == VERIFY and not store.vendors():
         print("Note: no vendor in the database, every invoice will need a review. See: invoice_agent import\n")
     pipeline = Pipeline(extractor=get_extractor(args.extractor), store=store)
-    print(f"Extractor: {pipeline.extractor.name} ({pipeline.extractor.model})\n")
+    print(f"Extractor: {pipeline.extractor.name} ({pipeline.extractor.model})")
+    print("Mode: extract only (the reading is checked; no order, receipt or payment decision)\n"
+          if mode == EXTRACT else "Mode: verify against vendors, purchase orders and receipts\n")
     for f in files:
-        r = pipeline.process(f)
+        r = pipeline.process(f, mode=mode)
         usage = r.get("usage", {})
         cost = usage.get("cost_usd")
         meta = f"{usage.get('latency_ms', 0)} ms, {usage.get('input_tokens', 0)}+{usage.get('output_tokens', 0)} tokens"
         meta += f", US${cost:.5f}" if cost is not None else ", cost n/a"
-        print(f"{ICONS[r['status']]} {r['status']:<12} {f.name}  ({meta})")
+        word = EXTRACT_WORDS[r["status"]] if mode == EXTRACT else r["status"]
+        print(f"{ICONS[r['status']]} {word:<12} {f.name}  ({meta})")
         if r.get("error"):
             print(f"     ↳ {r['error']}")
         print_issues(r["issues"])
@@ -202,6 +209,21 @@ def cmd_annotate(args) -> int:
     return 0
 
 
+def cmd_export(args) -> int:
+    """Invoices ready for the books, to a file or to the screen."""
+    rows = ready(open_store(), args.mode)
+    text = {"invoices": invoices_csv, "lines": lines_csv, "json": as_json}[args.format](rows)
+    if args.out:
+        target = Path(args.out)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8", newline="")
+        print(f"{len(rows)} invoice(s) → {target}", file=sys.stderr)
+    else:
+        sys.stdout.write(text.lstrip("\ufeff"))
+        print(f"\n{len(rows)} invoice(s) ready ({args.mode})" if args.format != "json" else "", file=sys.stderr)
+    return 0
+
+
 def cmd_web(args) -> int:
     from .web.app import serve  # lazy import: only this command needs the web libraries
 
@@ -213,9 +235,14 @@ def cmd_report(args) -> int:
     print("Costs by model and prompt version:")
     for r in store.query("SELECT * FROM v_cost_by_model"):
         print("  " + ", ".join(f"{k}={r[k]}" for k in r.keys()))
-    print("\nStatuses:")
-    for r in store.query("SELECT * FROM v_status_summary"):
-        print(f"  {ICONS.get(r['status'], '')} {r['status']:<12} {r['documents']} ({r['pct']} %)")
+    rows = store.query("SELECT mode, status, COUNT(*) AS n FROM transactions GROUP BY mode, status ORDER BY mode DESC, status")
+    for mode in dict.fromkeys(r["mode"] for r in rows):
+        mine = [r for r in rows if r["mode"] == mode]
+        total = sum(r["n"] for r in mine)
+        print("\nStatuses, " + ("extract only:" if mode == EXTRACT else "verified:"))
+        for r in mine:
+            word = EXTRACT_WORDS.get(r["status"], r["status"]) if mode == EXTRACT else r["status"]
+            print(f"  {ICONS.get(r['status'], '')} {word:<12} {r['n']} ({100 * r['n'] / total:.1f} %)")
     return 0
 
 
@@ -265,7 +292,16 @@ def main(argv=None) -> int:
     sp.add_argument("paths", nargs="+")
     sp.add_argument("--extractor", choices=["gemini", "claude", "mock"])
     sp.add_argument("--reset", action="store_true", help="Erase the local database and start from the demo data")
+    sp.add_argument("--extract-only", action="store_true",
+                    help="Only capture the data (for the books): no vendor, purchase order or receipt check")
     sp.set_defaults(func=cmd_process)
+    sx = sub.add_parser("export", help="Invoices ready for the books, as CSV or JSON")
+    sx.add_argument("--mode", choices=[EXTRACT, VERIFY], default=EXTRACT,
+                    help="extract: invoices marked ready; verify: approved invoices")
+    sx.add_argument("--format", choices=["invoices", "lines", "json"], default="invoices",
+                    help="invoices: one row per invoice; lines: one row per line; json: everything")
+    sx.add_argument("--out", help="File to write (default: the screen)")
+    sx.set_defaults(func=cmd_export)
     se = sub.add_parser("eval", help="Evaluate extraction against the reference set")
     se.add_argument("--extractor", choices=["gemini", "claude", "mock"])
     se.add_argument("--dataset", choices=list(DATASETS), default="clean", help="clean: 8 invoices; varied: 20 harder")

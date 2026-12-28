@@ -2,6 +2,11 @@
 
 Personal project. This pipeline reads PDF invoices with a multimodal LLM (Gemini or Claude), extracts structured data, then **checks it with deterministic code**: arithmetic, GST/QST/HST, tax numbers, purchase orders, vendors and duplicates. It then decides whether each invoice is **approved**, **needs review** or is **rejected**, and always gives the reason.
 
+Two uses, chosen when the invoice is added:
+
+- **Verify** (accounts payable): vendor, purchase order and receipt are checked before a payment.
+- **Extract** (data capture): only the reading is checked (totals, taxes, tax numbers, dates, duplicates); the data then goes to any accounting software as CSV or JSON.
+
 > All data (vendors, customers, invoices) is fictional.
 
 ## Core idea
@@ -41,7 +46,7 @@ python -m invoice_agent process data/invoices --extractor gemini --reset
 python -m invoice_agent report                   # costs and statuses
 python -m invoice_agent eval --extractor gemini  # field-by-field accuracy
 
-pytest -q                                        # 379 tests, no LLM calls (also run on PostgreSQL if TEST_DATABASE_URL is set)
+pytest -q                                        # 419 tests, no LLM calls (also run on PostgreSQL if TEST_DATABASE_URL is set)
 ```
 
 ### Review page
@@ -63,6 +68,24 @@ python -m invoice_agent review correct 12 invoice_number=RR-5520 --note "The inv
 python -m invoice_agent review approve 12                                # or: reject, recheck, add-vendor
 python -m invoice_agent memory list                                      # what was learned; memory forget ID
 ```
+
+### Extract only, for any accounting software
+
+```bash
+python -m invoice_agent process data/invoices --extract-only             # no vendor list, order or receipt needed
+python -m invoice_agent export --format invoices --out invoices.csv      # one row per invoice
+python -m invoice_agent export --format lines --out lines.csv            # one row per line
+python -m invoice_agent export --format json                             # everything; --mode verify: approved invoices
+```
+
+![Extract tab: eight fictional invoices read by Gemini, five ready, two to check, one duplicate](docs/images/extract.png)
+
+On the review page, the **Extract** tab does the same: an invoice is **Ready** when its figures hold together, **Check** when a field looks misread, **Discarded** when it is a duplicate or a person sets it aside. **Send to verification** checks an extracted invoice against vendors, orders and receipts without reading the document again.
+
+- The checks of the reading are the same in both modes. A misread total stops an invoice whatever the use.
+- One invoice exists once: a copy is a duplicate in either tab.
+- Extracted data uses up nothing: no purchase order amount, no no-PO limit, no received quantity.
+- No accounting software shares one import format, so the files are generic: UTF-8 (with the mark Excel needs), comma, decimal point, ISO dates, and a stable `id` per invoice. Text that would start a spreadsheet formula (`=`, `+`, `-`, `@`) is written as text: the content comes from outside documents.
 
 ### Purchase orders and PostgreSQL
 
@@ -252,6 +275,8 @@ It is not worth it for one linear LLM call followed by checks, and it does not r
 - In the LangGraph version a person can only approve or reject; corrections go through the review page or the `review` command.
 - The review page has one shared password, no user accounts or roles, and it is not deployed yet.
 - The Claude extractor is tested against a fake server only, never yet against the real API.
+- The export is generic CSV / JSON: no ready-made template for QuickBooks, Sage, Acomba or Xero yet, and nothing marks an invoice as already exported (the `id` column lets an import skip what it has).
+- The LangGraph version only verifies; extraction goes through the review page or `process --extract-only`.
 
 ## Layout
 
@@ -268,7 +293,8 @@ invoice_agent/
   storage.py      Database (SQLite or PostgreSQL), exclusive transactions, tracking views
   importing.py    Import of vendors, purchase orders and receipts (CSV, PDF)
   memory.py       What was learned about each vendor
-  review.py       Human corrections and decisions
+  review.py       Human corrections and decisions, sending extracted data to verification
+  export.py       CSV / JSON export of the invoices ready for the books
   web/            Review page (FastAPI, templates, background reader)
   pipeline.py     Orchestration and decision
   evaluate.py     Evaluation against the reference set, regression detection
@@ -276,5 +302,5 @@ invoice_agent/
 data/             Invoices, expected results, vendors, purchase orders
 scripts/          Test invoice generation and live demo
 langgraph_agent/  Same agent as a LangGraph graph (graphe.py) + example script (__main__.py)
-tests/            379 pytest tests (no LLM calls)
+tests/            419 pytest tests (no LLM calls)
 ```

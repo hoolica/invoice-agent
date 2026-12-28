@@ -36,8 +36,8 @@
 
   <section class="desk" aria-label="Review">
     <div class="head">
-      <p><span class="status {{ tx.status }}">{{ STATUS[tx.status] }}</span>
-        {% if next_id %}<a class="next" href="/invoices/{{ next_id }}">Next to review</a>{% endif %}</p>
+      <p><span><span class="status {{ tx.status }}">{{ STATUS[tx.status] }}</span>{% if mode == "extract" %}<span class="mode">Extraction only</span>{% endif %}</span>
+        {% if next_id %}<a class="next" href="/invoices/{{ next_id }}">Next to {{ "check" if mode == "extract" else "review" }}</a>{% endif %}</p>
       <h1>{{ inv.vendor_name if inv else tx.file_name }}</h1>
       {% if inv %}<p class="sum">{{ inv.total|amount }} {{ inv.currency }} <span class="code">{{ inv.invoice_number or "" }}</span></p>{% endif %}
     </div>
@@ -52,7 +52,7 @@
 
     {% if problems %}
     <div class="problems">
-      <h2>{% if open %}What to check{% elif tx.status == "APPROVED" %}Accepted by a person{% else %}Problems{% endif %}</h2>
+      <h2>{% if open %}What to check{% elif tx.status == "APPROVED" %}{{ "Accepted as printed" if mode == "extract" else "Accepted by a person" }}{% else %}Problems{% endif %}</h2>
       <ul>{% for p in problems %}<li>{% if p.field in LABELS %}<a href="#f-{{ p.field }}">{{ p.message }}</a>{% else %}{{ p.message }}{% endif %}</li>{% endfor %}</ul>
     </div>
     {% endif %}
@@ -97,12 +97,24 @@
       {% endif %}
       <div class="actions">
         <button class="main" id="save" name="action" value="correct">Save corrections</button>
+        {% if mode == "extract" %}
+        <button name="action" value="approve" class="yes">{% if problems %}Ready anyway{% else %}Mark as ready{% endif %}</button>
+        <button name="action" value="reject" class="no">Discard</button>
+        <button name="action" value="verify" class="quiet" title="Check the vendor, the purchase order and the receipt, without reading the document again">Send to verification</button>
+        {% else %}
         <button name="action" value="approve" class="yes">{% if problems %}Approve anyway{% else %}Approve{% endif %}</button>
         <button name="action" value="reject" class="no">Reject</button>
         <button name="action" value="recheck" class="quiet" title="After adding a purchase order or a receipt">Check again</button>
+        {% endif %}
       </div>
       {% endif %}
     </form>
+    {% if can_verify and not open %}
+    <form method="post" class="actions" action="/invoices/{{ tx.id }}">
+      <input type="hidden" name="version" value="{{ version }}">
+      <button name="action" value="verify" class="quiet" title="Check the vendor, the purchase order and the receipt, without reading the document again">Send to verification</button>
+    </form>
+    {% endif %}
     {% endif %}
 
     {% if history %}<h2>History</h2><ul class="history">{% for h in history %}<li>{{ h.message }}</li>{% endfor %}</ul>{% endif %}
