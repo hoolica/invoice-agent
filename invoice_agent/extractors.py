@@ -338,12 +338,11 @@ class MockExtractor(BaseExtractor):
         return expected.read_text(encoding="utf-8"), 0, 0
 
 
+EXTRACTORS = {"gemini": GeminiExtractor, "claude": ClaudeExtractor, "mock": MockExtractor}
+
+
 def get_extractor(name: str | None = None) -> BaseExtractor:
     name = (name or config.DEFAULT_EXTRACTOR).lower()
-    if name == "gemini":
-        return GeminiExtractor()
-    if name == "claude":
-        return ClaudeExtractor()
-    if name == "mock":
-        return MockExtractor()
-    raise ValueError(f"Unknown extractor: {name} (choices: gemini, claude, mock)")
+    if name not in EXTRACTORS:
+        raise ValueError(f"Unknown extractor: {name} (choices: {', '.join(EXTRACTORS)})")
+    return EXTRACTORS[name]()

@@ -15,7 +15,7 @@ from langgraph.types import Command
 
 from invoice_agent import config
 from invoice_agent.evaluate import BASELINE, EVAL_DIR, find_regressions, run_eval
-from invoice_agent.extractors import ExtractionError, ExtractionResult, MockExtractor, get_extractor
+from invoice_agent.extractors import EXTRACTORS, ExtractionError, ExtractionResult, MockExtractor, get_extractor
 from invoice_agent.importing import import_path
 from invoice_agent.pipeline import Pipeline
 from invoice_agent.schema import Invoice
@@ -116,7 +116,7 @@ def main(argv=None) -> None:
     e = sub.add_parser("eval")
     sub.add_parser("mermaid")
     for s in (t, r, e):
-        s.add_argument("--extracteur", choices=["gemini", "claude", "mock"])
+        s.add_argument("--extracteur", choices=list(EXTRACTORS))
     a = p.parse_args(argv)
 
     if a.cmd == "traiter":

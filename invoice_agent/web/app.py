@@ -73,6 +73,11 @@ def version(row) -> str:
     return hashlib.sha256(f"{row['status']}{row['data_json']}{row['issues_json']}".encode()).hexdigest()[:16]
 
 
+def capitals(form: dict[str, str], key: str) -> str | None:
+    """A vendor id, province or country typed in the form, in capitals; None if left empty."""
+    return form.get(key, "").strip().upper() or None
+
+
 def changed_fields(inv: Invoice, form: dict[str, str]) -> dict[str, str]:
     """What the person really changed. An ambiguous date counts as soon as a reading is chosen."""
     changes = {}
@@ -359,14 +364,13 @@ def create_app(store: Store, extractor: str | BaseExtractor | None = None, passw
                 elif action == "recheck":
                     review.recheck(checker, tx_id)
                 elif action == "add_vendor":
-                    if not (vendor_id := form.get("vendor_id", "").strip().upper()):
+                    if not (vendor_id := capitals(form, "vendor_id")):
                         raise ValueError("Give the new vendor an identifier.")
-                    review.add_vendor(checker, tx_id, vendor_id, form.get("province", "").strip().upper() or None,
-                                      form.get("country", "").strip().upper() or None)
+                    review.add_vendor(checker, tx_id, vendor_id, capitals(form, "province"), capitals(form, "country"))
                 else:
                     raise ValueError("Unknown action.")
         except ValueError as exc:
-            return invoice_page(request, tx_id, str(exc), {k: v for k, v in form.items()}, 400)
+            return invoice_page(request, tx_id, str(exc), form, 400)
         return RedirectResponse(f"/invoices/{tx_id}", 303)
 
     @app.post("/invoices/{tx_id}/retry")

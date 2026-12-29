@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import config, review
 from .evaluate import DATASETS, DRAFT_KEY, DRAFT_TEXT, find_regressions, run_eval, save_report
-from .extractors import PURCHASE_ORDER, RECEIPT, BaseExtractor, get_extractor
+from .extractors import EXTRACTORS, PURCHASE_ORDER, RECEIPT, BaseExtractor, get_extractor
 from .importing import import_path
 from .export import as_json, invoices_csv, lines_csv, ready
 from .pipeline import EXTRACT, VERIFY, Pipeline
@@ -20,6 +20,15 @@ from .storage import Store
 ICONS = {"APPROVED": "✅", "NEEDS_REVIEW": "🟡", "REJECTED": "⛔", "FAILED": "❌"}
 # Extraction only: same decisions, other words (nothing is paid, the data is ready for the books or not)
 EXTRACT_WORDS = {"APPROVED": "READY", "NEEDS_REVIEW": "CHECK", "REJECTED": "DISCARDED", "FAILED": "FAILED"}
+RESET_HELP = "Erase the local database and start from the demo data"
+
+
+def word(status: str, mode: str) -> str:
+    return EXTRACT_WORDS.get(status, status) if mode == EXTRACT else status
+
+
+def documents_in(paths: list[str]) -> list[Path]:
+    return [f for p in paths for f in config.list_documents(Path(p))]
 
 
 def open_store(reset: bool = False) -> Store:
@@ -104,9 +113,7 @@ def cmd_memory(args) -> int:
 
 
 def cmd_process(args) -> int:
-    files: list[Path] = []
-    for p in map(Path, args.paths):
-        files += config.list_documents(p)
+    files = documents_in(args.paths)
     if not files:
         print("No document (PDF, PNG, JPG) found.")
         return 1
@@ -125,8 +132,7 @@ def cmd_process(args) -> int:
         cost = usage.get("cost_usd")
         meta = f"{usage.get('latency_ms', 0)} ms, {usage.get('input_tokens', 0)}+{usage.get('output_tokens', 0)} tokens"
         meta += f", US${cost:.5f}" if cost is not None else ", cost n/a"
-        word = EXTRACT_WORDS[r["status"]] if mode == EXTRACT else r["status"]
-        print(f"{ICONS[r['status']]} {word:<12} {f.name}  ({meta})")
+        print(f"{ICONS[r['status']]} {word(r['status'], mode):<12} {f.name}  ({meta})")
         if r.get("error"):
             print(f"     ↳ {r['error']}")
         print_issues(r["issues"])
@@ -186,11 +192,8 @@ def cmd_annotate(args) -> int:
     """Pre-fill ground truth from the model's output, saved as a draft that a human must verify."""
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
-    files: list[Path] = []
-    for p in map(Path, args.paths):
-        files += config.list_documents(p)
     extractor = get_extractor(args.extractor)
-    for f in files:
+    for f in documents_in(args.paths):
         target = out_dir / f"{f.stem}.json"
         if target.exists() and not args.force:
             print(f"= {f.name}: already annotated ({target.name}), skipped (--force to overwrite)")
@@ -241,8 +244,7 @@ def cmd_report(args) -> int:
         total = sum(r["n"] for r in mine)
         print("\nStatuses, " + ("extract only:" if mode == EXTRACT else "verified:"))
         for r in mine:
-            word = EXTRACT_WORDS.get(r["status"], r["status"]) if mode == EXTRACT else r["status"]
-            print(f"  {ICONS.get(r['status'], '')} {word:<12} {r['n']} ({100 * r['n'] / total:.1f} %)")
+            print(f"  {ICONS.get(r['status'], '')} {word(r['status'], mode):<12} {r['n']} ({100 * r['n'] / total:.1f} %)")
     return 0
 
 
@@ -251,7 +253,7 @@ def main(argv=None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
     si = sub.add_parser("import", help="Import vendors, purchase orders and receipts (CSV, PDF, images)")
     si.add_argument("paths", nargs="+")
-    si.add_argument("--extractor", choices=["gemini", "claude", "mock"], help="Used to read PDFs and images")
+    si.add_argument("--extractor", choices=list(EXTRACTORS), help="Used to read PDFs and images")
     si.add_argument("--kind", choices=["order", "receipt"], default="order", help="What the PDFs and images are")
     si.add_argument("--update", action="store_true", help="Replace records that have changed")
     si.set_defaults(func=cmd_import)
@@ -283,15 +285,15 @@ def main(argv=None) -> int:
     sm_sub.add_parser("forget").add_argument("id", type=int)
     sm.set_defaults(func=cmd_memory)
     sw = sub.add_parser("web", help="Review page in the browser")
-    sw.add_argument("--extractor", choices=["gemini", "claude", "mock"])
+    sw.add_argument("--extractor", choices=list(EXTRACTORS))
     sw.add_argument("--host", default="127.0.0.1", help="Other than this computer: WEB_PASSWORD is required")
     sw.add_argument("--port", type=int, default=int(os.getenv("PORT", "8000")))
-    sw.add_argument("--reset", action="store_true", help="Erase the local database and start from the demo data")
+    sw.add_argument("--reset", action="store_true", help=RESET_HELP)
     sw.set_defaults(func=cmd_web)
     sp = sub.add_parser("process", help="Process invoice PDFs")
     sp.add_argument("paths", nargs="+")
-    sp.add_argument("--extractor", choices=["gemini", "claude", "mock"])
-    sp.add_argument("--reset", action="store_true", help="Erase the local database and start from the demo data")
+    sp.add_argument("--extractor", choices=list(EXTRACTORS))
+    sp.add_argument("--reset", action="store_true", help=RESET_HELP)
     sp.add_argument("--extract-only", action="store_true",
                     help="Only capture the data (for the books): no vendor, purchase order or receipt check")
     sp.set_defaults(func=cmd_process)
@@ -303,18 +305,18 @@ def main(argv=None) -> int:
     sx.add_argument("--out", help="File to write (default: the screen)")
     sx.set_defaults(func=cmd_export)
     se = sub.add_parser("eval", help="Evaluate extraction against the reference set")
-    se.add_argument("--extractor", choices=["gemini", "claude", "mock"])
+    se.add_argument("--extractor", choices=list(EXTRACTORS))
     se.add_argument("--dataset", choices=list(DATASETS), default="clean", help="clean: 8 invoices; varied: 20 harder")
     se.add_argument("--save-baseline", action="store_true")
     se.add_argument("--invoices", help="Folder of PDFs to evaluate (default: data/invoices)")
     se.add_argument("--expected", help="Folder of verified JSON files (default: data/expected)")
+    se.set_defaults(func=cmd_eval)
     sa = sub.add_parser("annotate", help="Pre-fill ground truth (drafts to verify) for external PDFs")
     sa.add_argument("paths", nargs="+")
     sa.add_argument("--out", default="data/samples_expected")
-    sa.add_argument("--extractor", choices=["gemini", "claude", "mock"])
+    sa.add_argument("--extractor", choices=list(EXTRACTORS))
     sa.add_argument("--force", action="store_true")
     sa.set_defaults(func=cmd_annotate)
-    se.set_defaults(func=cmd_eval)
     sr = sub.add_parser("report", help="Summary of costs and statuses")
     sr.set_defaults(func=cmd_report)
     args = p.parse_args(argv)
