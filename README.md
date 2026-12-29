@@ -42,7 +42,7 @@
 </tr>
 </table>
 
-## ⚙️ How it works
+## 🧩 How it works
 
 ```mermaid
 flowchart LR
