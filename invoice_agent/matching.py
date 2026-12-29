@@ -52,6 +52,10 @@ class VendorMatch:
     score: float
     method: str  # "gst_number" | "fuzzy_name" | "none"
 
+    @property
+    def vendor_id(self) -> str | None:
+        return self.vendor.vendor_id if self.vendor else None
+
 
 @dataclass
 class PurchaseOrder:

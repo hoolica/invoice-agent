@@ -47,6 +47,8 @@ def blocking(issues: list[dict], seen: list[dict] = ()) -> list[dict]:
     return [i for i in issues if i["severity"] in (CRITICAL, ERROR) and (i["code"], i["message"]) not in known]
 
 
+# What one reading cost: logged with the transaction and returned with the result
+USAGE = ("input_tokens", "output_tokens", "cost_usd", "latency_ms", "api_attempts", "schema_repairs")
 READ_AGAIN = Issue("READ_AGAIN", WARNING, "Read a second time with what we know about this vendor")
 
 
@@ -81,14 +83,15 @@ class Pipeline:
         if hints := self.hints_for(ext.invoice):
             try:
                 second = self.extractor.extract(pdf_path, hints=hints)
-                for f in ("input_tokens", "output_tokens", "latency_ms", "api_attempts", "schema_repairs"):
-                    setattr(second, f, getattr(second, f) + getattr(ext, f))
+                for f in USAGE:
+                    if f != "cost_usd":  # computed from the tokens
+                        setattr(second, f, getattr(second, f) + getattr(ext, f))
                 ext, notes = second, [READ_AGAIN]
             except ExtractionError:
                 pass  # keep the first reading: the checks will send it to a person
 
-        tx.update(input_tokens=ext.input_tokens, output_tokens=ext.output_tokens, cost_usd=ext.cost_usd,
-                  latency_ms=ext.latency_ms, api_attempts=ext.api_attempts, schema_repairs=ext.schema_repairs)
+        usage = {f: getattr(ext, f) for f in USAGE}
+        tx.update(usage)
         inv = ext.invoice
 
         # 2. Validation, matching, duplicates, decision and logging
@@ -98,11 +101,9 @@ class Pipeline:
             "file": pdf_path.name,
             "mode": mode,
             "status": status,
-            "vendor": {"id": vm.vendor.vendor_id if vm.vendor else None, "match_method": vm.method, "match_score": round(vm.score, 1)},
+            "vendor": {"id": vm.vendor_id, "match_method": vm.method, "match_score": round(vm.score, 1)},
             "issues": [i.to_dict() for i in issues],
-            "usage": {"model": ext.model, "prompt_version": PROMPT_VERSION, "input_tokens": ext.input_tokens,
-                      "output_tokens": ext.output_tokens, "cost_usd": ext.cost_usd, "latency_ms": ext.latency_ms,
-                      "api_attempts": ext.api_attempts, "schema_repairs": ext.schema_repairs},
+            "usage": {"model": ext.model, "prompt_version": PROMPT_VERSION, **usage},
             "data": inv.model_dump(),
         }
         self._write(pdf_path, result)
@@ -126,8 +127,7 @@ class Pipeline:
             issues, vm = self.check(inv, mode=mode)
             issues = [*issues, *notes]
             tx["status"] = decide(issues)
-            self.store.save(tx, self.invoice_row(inv, vm.vendor.vendor_id if vm.vendor else None, tx["status"],
-                                                 [i.to_dict() for i in issues], mode))
+            self.store.save(tx, self.invoice_row(inv, vm.vendor_id, tx["status"], [i.to_dict() for i in issues], mode))
         return tx["status"], issues, vm
 
     def new_tx(self, pdf_path: Path, mode: str = VERIFY) -> dict:
@@ -165,8 +165,7 @@ class Pipeline:
                                       self.store.order_lines(po.po_number))
 
         # Duplicates (same vendor + invoice number)
-        vendor_id = vm.vendor.vendor_id if vm.vendor else None
-        dup = self.store.find_duplicate(vendor_id, inv.vendor_name, inv.vendor_gst_number, inv.invoice_number, exclude)
+        dup = self.store.find_duplicate(vm.vendor_id, inv.vendor_name, inv.vendor_gst_number, inv.invoice_number, exclude)
         if dup:
             issues.append(Issue("DUPLICATE", CRITICAL,
                                 f"Invoice {inv.invoice_number} already received ({dup['file_name']}, transaction {dup['id']})",

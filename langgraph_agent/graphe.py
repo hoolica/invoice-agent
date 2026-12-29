@@ -108,7 +108,7 @@ def construire_graphe(pipeline: Pipeline, checkpointer=None):
         problemes += [READ_AGAIN] if etat.get("relu") else []
         return {"erreurs_schema": None, "indices": indices, "facture": facture.model_dump(),
                 "problemes": [p.to_dict() for p in problemes], "statut": decide(problemes),
-                "fournisseur_id": appariement.vendor.vendor_id if appariement.vendor else None}
+                "fournisseur_id": appariement.vendor_id}
 
     def signaler_humain(etat: EtatFacture) -> dict:
         # interrupt() met le graphe en pause : l'état est sauvegardé, le programme peut s'arrêter.

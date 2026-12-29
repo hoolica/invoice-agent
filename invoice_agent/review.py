@@ -48,11 +48,20 @@ def _info(code: str, message: str, field: str | None = None) -> dict:
     return {"code": code, "severity": "INFO", "message": message, "field": field}
 
 
+def _history(issues: list[dict]) -> list[dict]:
+    """What happened to the invoice so far (corrections, decisions): kept through every new check."""
+    return [i for i in issues if i["severity"] == "INFO"]
+
+
+def _by(author: str | None) -> str:
+    return author or getpass.getuser()
+
+
 def _save(pipeline: Pipeline, tx_id: int, inv: Invoice, status: str, issues: list, vm, trail: list[dict],
           mode: str, new_mode: str | None = None) -> list[dict]:
     issues = [i.to_dict() for i in issues] + trail
-    vendor_id = vm.vendor.vendor_id if vm.vendor else None
-    pipeline.store.update_invoice(tx_id, pipeline.invoice_row(inv, vendor_id, status, issues, new_mode or mode), new_mode)
+    pipeline.store.update_invoice(tx_id, pipeline.invoice_row(inv, vm.vendor_id, status, issues, new_mode or mode),
+                                  new_mode)
     return issues
 
 
@@ -86,7 +95,7 @@ def correct(pipeline: Pipeline, tx_id: int, changes: dict[str, str], note: str |
     store = pipeline.store
     with store.transaction():
         row, inv, old_issues = _waiting(store, tx_id)
-        trail = [i for i in old_issues if i["severity"] == "INFO"]
+        trail = _history(old_issues)
         corrections = []
         for field, value in values.items():
             before, printed = getattr(inv, field), getattr(inv, f"{field}_text", None)
@@ -104,8 +113,7 @@ def correct(pipeline: Pipeline, tx_id: int, changes: dict[str, str], note: str |
             news = c["field"] in DATES or c["read_value"] != c["correct_value"]
             useful = bool(learn and vm.vendor and news
                           and can_learn(c["field"], c["correct_value"], c["printed_text"]))
-            store.add_correction(tx_id, vm.vendor.vendor_id if vm.vendor else None, c, note, useful,
-                                 author or getpass.getuser())
+            store.add_correction(tx_id, vm.vendor_id, c, note, useful, _by(author))
             learned += [c["field"]] if useful else []
         return Reviewed(status, _save(pipeline, tx_id, inv, status, issues, vm, trail, row["mode"]), learned)
 
@@ -116,7 +124,7 @@ def recheck(pipeline: Pipeline, tx_id: int) -> Reviewed:
         row, inv, old = _waiting(pipeline.store, tx_id)
         issues, vm = pipeline.check(inv, exclude=tx_id, mode=row["mode"])
         status = decide(issues)
-        trail = [i for i in old if i["severity"] == "INFO"]
+        trail = _history(old)
         return Reviewed(status, _save(pipeline, tx_id, inv, status, issues, vm, trail, row["mode"]), [])
 
 
@@ -125,14 +133,14 @@ def approve(pipeline: Pipeline, tx_id: int, author: str | None = None) -> Review
     with pipeline.store.transaction():
         row, inv, old = _waiting(pipeline.store, tx_id)
         issues, vm = pipeline.check(inv, exclude=tx_id, mode=row["mode"])
-        trail = [i for i in old if i["severity"] == "INFO"]
+        trail = _history(old)
         status = decide(issues)
         if status != REJECTED:
             unseen = blocking([i.to_dict() for i in issues], seen=old)
             status = REVIEW if unseen else APPROVED
         if status != REVIEW:
             done = "marked ready" if row["mode"] == EXTRACT else "approved"
-            trail.append(_info("HUMAN_DECISION", f"{done} by {author or getpass.getuser()}"))
+            trail.append(_info("HUMAN_DECISION", f"{done} by {_by(author)}"))
         return Reviewed(status, _save(pipeline, tx_id, inv, status, issues, vm, trail, row["mode"]), [])
 
 
@@ -141,7 +149,7 @@ def reject(pipeline: Pipeline, tx_id: int, author: str | None = None) -> Reviewe
         row, inv, _ = _waiting(pipeline.store, tx_id)
         issues, vm = pipeline.check(inv, exclude=tx_id, mode=row["mode"])
         done = "discarded" if row["mode"] == EXTRACT else "rejected"
-        trail = [_info("HUMAN_DECISION", f"{done} by {author or getpass.getuser()}")]
+        trail = [_info("HUMAN_DECISION", f"{done} by {_by(author)}")]
         return Reviewed(REJECTED, _save(pipeline, tx_id, inv, REJECTED, issues, vm, trail, row["mode"]), [])
 
 
@@ -155,8 +163,8 @@ def to_verification(pipeline: Pipeline, tx_id: int, author: str | None = None) -
         inv, old = Invoice(**json.loads(row["data_json"])), json.loads(row["issues_json"])
         issues, vm = pipeline.check(inv, exclude=tx_id, mode=VERIFY)
         status = decide(issues)
-        trail = [i for i in old if i["severity"] == "INFO"]
-        trail.append(_info("SENT_TO_VERIFICATION", f"sent to verification by {author or getpass.getuser()}"))
+        trail = _history(old)
+        trail.append(_info("SENT_TO_VERIFICATION", f"sent to verification by {_by(author)}"))
         return Reviewed(status, _save(pipeline, tx_id, inv, status, issues, vm, trail, EXTRACT, VERIFY), [])
 
 

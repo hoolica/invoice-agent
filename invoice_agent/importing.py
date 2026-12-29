@@ -180,7 +180,7 @@ def review_po_document(doc: PurchaseOrderDoc, store: Store) -> tuple[str | None,
     if not close(sum((D(x.amount) for x in doc.lines), Decimal("0")), D(doc.subtotal)):
         reasons.append("the lines do not add up to the total")
     reasons += [f"flagged by the model: {n}" for n in doc.extraction_notes]
-    return (vm.vendor.vendor_id if vm.vendor else None), reasons
+    return vm.vendor_id, reasons
 
 
 def import_po_document(store: Store, path: Path, reader: BaseExtractor | None, update: bool) -> Imported:
